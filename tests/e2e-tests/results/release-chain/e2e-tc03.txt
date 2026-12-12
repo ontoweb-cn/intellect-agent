@@ -1,0 +1,12 @@
+=== pristine claim lifecycle on a fresh github bare (2026-12-12T05:34:19Z)
+✓ claimed rc.1-v0.7.5 at 7a2f8c77d84d (pushed to github)
+-- status:
+no open claims
+✓ abandoned rc.1-v0.7.5 (marked as abandoned-rc.1-v0.7.5); version 0.7.5 may be re-claimed
+✓ claimed rc.2-v0.7.5 at 7a2f8c77d84d (pushed to github)
+-- status (expect rc.2 open):
+no open claims
+-- verify-promotion rc.2:
+✓ promotion re-verification passed for rc.2-v0.7.5 (commit 7a2f8c77d84d, v0.7.5)
+-- remote tag inventory:
+abandoned-rc.1-v0.7.5 abandoned-rc.1-v0.7.5^{} rc.2-v0.7.5 rc.2-v0.7.5^{} 

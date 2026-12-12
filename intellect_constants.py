@@ -507,3 +507,17 @@ FINISH_REASON_LENGTH = "length"
 
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 OPENROUTER_MODELS_URL = f"{OPENROUTER_BASE_URL}/models"
+
+
+# ── Old-updater compat (RL-03 freeze) ──────────────────────────────────────
+# `intellect update` entry paths shipped in v0.6.5–v0.7.3 lazily import this
+# constant from here after the checkout is swapped mid-update.  It has moved
+# to gateway.restart; re-export it lazily (a module-level import would cycle:
+# gateway.restart → intellect_cli.config → intellect_constants).  Frozen by
+# tests/fixtures/updater_surface.json — do not remove while those versions
+# are inside the update support window.
+def __getattr__(name: str):
+    if name == "DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT":
+        from gateway.restart import DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT as _value
+        return _value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

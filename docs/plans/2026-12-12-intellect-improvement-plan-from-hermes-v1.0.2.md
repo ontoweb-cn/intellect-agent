@@ -1,11 +1,11 @@
 # Intellect Agent 完善计划（对照 Hermes v0.20.6 → v1.0.2）
 
 > **日期**：2026-12-12
-> **状态**：草案，已过第一轮技术评审并修订。方向性的 7 项裁决已于 2026-12-12 按建议定下，并写回各任务；评审新增 4 项待定，连同原有的待定项见 §六。未实施。
+> **状态**：草案，已过第一轮技术评审并修订。25 项裁决已于 2026-12-12 全部按建议定下（方向性的 7 项，加上原待定的 18 项），并写回各任务，见 §六。未实施。
 > **输入**：
 > - `2026-12-12-hermes-v0.20.6-v1.0.2-change-review.md`（变化总览；其 §6 的借鉴清单是本计划的来源）
 > - 两仓代码摸底：intellect HEAD `8857632`（版本号 0.7.4，尚未打 tag），hermes HEAD `59e88db4b9`（v1.0.2）
-> **读法**：§0 是结论和任务总表，§二 是逐任务定义，§三 是分期与依赖。待定项在 §六，评审发现与处理在 §九。
+> **读法**：§0 是结论和任务总表，§二 是逐任务定义，§三 是分期与依赖。裁决在 §六，评审发现与处理在 §九。
 > **与 08-31 计划的关系**：`2026-08-31-intellect-improvement-plan-from-hermes.md` 的 G/MP/BT/PT 任务已随 M0–M5 收口。本计划另起编号，不续用 G-xx。
 > **规模口径**：S 不超过 1 天，M 为 2–4 天，L 为 1–2 周。指单人净投入，不含评审往返。
 >
@@ -20,6 +20,7 @@
 > **Rust 落点**：本计划不新增 `rust-core` 模块。20 项任务都在 Python、脚本或 CI 层。唯一涉及 Rust 的是 CI-05，它只对既有的 `RustSQLiteBackend` 做双实现对比测试，不改 Rust 代码。
 >
 > **修订记录**：2026-12-12 第一轮技术评审后修订，发现与处理见 §九。要点：更正发布链的三处论据；AR-04 的过期前压缩因触发时机有缺陷而暂缓；WE-01 改为在工具层统一访问门；CI-02 去掉聚合门；AR-02 明确为文案升级；RL-02 的认领与晋级各加一道校验。
+> 2026-12-12 第二轮：逐项核对原待定的 18 项后全部定下。4 项的结论与初稿的建议不同：升级支持范围改按时间窗口，CI-03 改为扩 Makefile，扫描类 workflow 不进门禁且失败原因更正，PyPI 暂不发。另更正 4 处事实。核对记录见 §九 9.7。
 
 ---
 
@@ -33,7 +34,7 @@
    - `intellect update` 已经相当完善，有更新前备份、autostash、拉取后语法守卫、`--check`。B3 只剩两个小缺口。
    - keyless 的 6 个上游修复里有 3 个不用移植：2 个不适用，1 个 intellect 现状已满足。
 4. **一项摸底时发现的缺陷直接进了计划。** keyless rescue 用 `exclude=provider.name` 排除失败的主路径，但 keyless 视图的名字带 `-keyless` 后缀，比较用的是裸名，排除永远不命中。见 WE-02。
-5. **21 项裁决里，7 项影响设计方向或排期的已于 2026-12-12 按建议定下。**
+5. **25 项裁决已于 2026-12-12 全部按建议定下。** 其中 7 项影响设计方向或排期：
    - 不做构建时版本注入。
    - rc 门禁失败不允许豁免。
    - 缺参校验影子起步，跑满一个发布版本再翻默认值。
@@ -42,7 +43,7 @@
    - `cache_ttl: auto` 不设为默认。
    - denial breaker 默认开启，阈值 3；自动恢复梯默认 5 轮，cron 会话关闭。
 
-   其余各带一条建议，见 §六。
+   其余 18 项在第二轮逐项核对后定下，其中 4 项的结论与初稿的建议不同，见 §六。
 6. **第一轮技术评审改了方案本身。** 两处设计缺陷（AR-04 的触发时机、WE-01 的修复层次）和三处说过头的论据都出自初稿，处理见 §九。评审还查明两件事：main 没有分支保护，仓库里没有任何必过检查；PyPI 上没有 `intellect-agent` 这个包。
 
 ### 0.1 任务总表
@@ -66,7 +67,7 @@
 | WE-01 | keyless 健壮性与访问门 | C5 | S–M | P1 | 随 keyless 开关 |
 | WE-02 | keyless rescue 排除失效 | 新增 | S | P1 | 缺陷修复 |
 | SK-01 | skill lock | D3 | M | P2 | 关 |
-| SK-02 | 技能扫描规则与信任根对齐 | D3 | S–M | P3 | 待对齐后定 |
+| SK-02 | 技能扫描规则与信任根对齐 | D3 | S–M | P3 | 启用，零误报才合入 |
 | PL-01 | 插件安装钉版与声明核对 | D2 | M | P2 | 记录默认开 |
 | PL-02 | qqbot 与 wecom_callback 补齐插件化 | D1（改写） | S–M | P3 | 纯结构调整 |
 
@@ -84,7 +85,7 @@
 | B3 update 稳健性 | 拆分并缩小 | RL-03、RL-04 | 备份、`--check`、语法守卫已有 |
 | C1 可恢复子代理 | 保留，去掉自动恢复 | AR-05 | — |
 | C2 审批 hold 与断路 | 只做断路 | AR-02 | hold 在上游已回滚 |
-| C3 tool-call 校验 | 只做缺参校验 | AR-01 | 未知工具名与坏 JSON 的处理已有 |
+| C3 tool-call 校验 | 缺参校验，另对齐混合批次 | AR-01 | 未知工具名与坏 JSON 的处理已有；整批跳过改为逐个回错误，见 AR-01 第 4 步 |
 | C4 prompt cache 生命周期 | 缩到 auto 档位 | AR-04 | 过期前压缩的触发时机有缺陷，见 §九 R-01 |
 | C5 keyless 修复移植 | 6 个取 3 个，另修访问门层次 | WE-01 | 2 个不适用，1 个现状已满足 |
 | C6 自动恢复梯 | 保留 | AR-03 | — |
@@ -107,8 +108,8 @@
 | 安装方式感知 | `intellect_cli/config.py` 的 `detect_install_method`、`recommended_update_command` |
 | 版本解析回退 | `intellect_cli/__init__.py::_resolve_version`：先读 pyproject，再读包元数据，最后 `git describe` |
 | 逐文件测试隔离 | `scripts/run_tests_parallel.py`：每文件一个子进程，`no_isolate` 批合并，LPT 分片（`_slice_files`） |
-| 依赖上界门禁 | `supply-chain-audit.yml` 的 dep-bounds；GitHub Actions 钉 commit SHA |
-| 未知工具名修复与坏 JSON 重试 | `agent/conversation_loop.py`：`_repair_tool_call`，`_invalid_tool_retries` 满 3 次退出 |
+| 依赖上界门禁 | `supply-chain-audit.yml` 的 dep-bounds；GitHub Actions 钉 commit SHA。例外是 `codeql.yml` 的三个 codeql-action 步骤，用的是 `@v3`，见 §九 X-5 |
+| 未知工具名修复与坏 JSON 重试 | `agent/conversation_loop.py`：`_repair_tool_call`，`_invalid_tool_retries` 满 3 次退出。工具名仍然不存在时整批不执行，只回第一个错误名字（:3543 起），见 AR-01 |
 | 可中断退避 | `jittered_backoff`，Retry-After 封顶 120 秒，0.2 秒步进可中断 |
 | 上下文压缩 | `agent/context_compressor.py`，按 token 阈值触发 |
 | 无上报型遥测 | `agent/skill_analytics.py` 只读本地目录、state.db 和 git log，代码里没有任何上报 |
@@ -143,7 +144,7 @@
   `scripts/release.py::update_version_files` 只覆盖第一类里的 4 处，且只服务 CalVer 流程。SemVer 发版靠手改。一致性门禁只有 `tests/acp/test_registry_manifest.py`，管 ACP 清单与 pyproject 的同步，其余载体没有门禁。
 - **设计**：
   1. 新建 `scripts/release_semver.py`，不往 2,160 行的 `release.py` 里加。一张载体表（文件、定位方式、替换规则）驱动全部 19 处。`plan --bump patch` 只打印新旧值，`apply` 执行改写。lockfile 的自身条目按包名定位后改，不整体重生成，避免碰到第三方的同号版本（`uv.lock` 里 `annotated-types` 与 `ptyprocess` 也出现过 `0.7.0`）。
-  2. `apply` 之后、提交之前，若本机有 nix，运行与 CI 相同的 `nix run .#fix-lockfiles -- --apply`，把 `nix/tui.nix` 的哈希刷新并进发版提交。没有 nix 就跳过并提示，由 RL-02 兜底。
+  2. `apply` 之后、提交之前，若本机有 nix，运行与 CI 相同的 `nix run .#fix-lockfiles -- --apply`，把 `nix/tui.nix` 的哈希刷新并进发版提交。没有 nix 就跳过并提示，由 RL-02 兜底。开发机上目前没有装 nix，这一步现在总是跳过，nix 哈希是否已刷新实际只靠 RL-02 的认领校验兜底。
   3. 新增 `tests/scripts/test_version_carriers.py`，两条断言。其一，从每个载体解析出版本，全部等于 `pyproject.toml` 的值，不一致时列出全部差异项。其二，发现式检查：全仓搜索当前版本号，命中的文件必须在载体表里，或在显式白名单里（第三方的同号版本）。没有第二条，以后新增的载体漏登记时测试不会红。
   4. 发版说明改成一条命令。
 - **验收**：`test_version_carriers.py` 在任一载体被改成不同版本时变红，并列出该载体。在临时克隆上跑 `apply --bump patch` 后测试通过，`uv lock --check` 与 `cargo metadata --locked` 通过。
@@ -152,7 +153,10 @@
 
 #### RL-02 · rc 认领发布门（原 A2）｜M–L｜P1
 
-- **裁决**（2026-12-12）：门禁失败不允许豁免。晋级只在三个门禁 job 全部成功时发生，不提供任何豁免入口。重跑失败的 job 不算豁免，因为它仍然要求同一个 commit 全绿。真失败只能在 main 上修好，放弃当前认领，再重新认领。
+- **裁决**（2026-12-12）：门禁失败不允许豁免。晋级只在三个门禁 job 全部成功时发生，不提供任何豁免入口。重跑失败的 job 不算豁免，因为它仍然要求同一个 commit 全绿。真失败只能在 main 上修好，放弃当前认领，再重新认领。第二轮（同日）追加三条：
+  - 门禁先取三条 lane，即测试 6 个分片、nix、产物构建与冒烟。CI-02 落地后，把合并后的 guard job 作为第四条加进来。
+  - CodeQL、Security Scan、OSV-Scanner 不纳入门禁。
+  - 最终的版本 tag 与 `stable` 分支由本地脚本镜像到 gitee。
 
 - **上游参照**：`scripts/releases/`。`release --commit` 原子推送 `rc.<N>-vX.Y.Z` 作为公开锁，全局最多一个未决 attempt。被测 commit 贯穿全程。全绿后才写最终 tag，最终 tag 记录 commit 与产物摘要。失败写 `abandoned-rc.*`，版本号不消耗。测试腿可以经 `waive` 豁免。
 - **不照搬**：waiver、lanes、重试上限、canary。intellect 没有需要豁免的规模，失败的 job 用 GitHub 原生的「重新运行失败的作业」即可。
@@ -163,26 +167,30 @@
   - main 没有分支保护，也没有 ruleset，仓库里没有任何 required check。发布门会是这里第一个强制性的检查。
   - 发 tag 之前没有任何门。
 - **设计**：
-  1. `scripts/release_semver.py` 加三个子命令。
+  1. `scripts/release_semver.py` 加四个子命令。
      - `claim --commit <sha>`：校验四件事。该 commit 在远端 main 的历史里；载体一致（跑 RL-01 的测试）；工作区干净；该 commit 上 `ui-tui/package-lock.json` 不比 `nix/tui.nix` 新。最后一条是 nix 哈希的结构性检查，不满足就拒绝认领，提示等 bot 的刷新提交落地，或先运行 RL-01 的第 2 步。版本号取自 pyproject，N 取同版本已有 rc 数加一。若已存在另一个未决 rc，拒绝。然后创建附注 tag `rc.<N>-v<X.Y.Z>`，消息含 commit、时间、创建者，只推到 GitHub。gitee 只镜像最终的版本 tag。
      - `status`：列出未决 rc。
      - `abandon --tag <rc>`：创建 `abandoned-rc.<N>-v<X.Y.Z>` 并删除 rc tag。之后同版本可以重新认领。
+     - `mirror --tag v<X.Y.Z>`：把最终的版本 tag 镜像到 gitee。执行前核对两件事：GitHub 上该 tag 存在，且是附注 tag；gitee 的 main 已包含 tag 指向的 commit。任何一件不成立就拒绝执行，并提示先推 main。RL-04 落地后，同一个子命令一并镜像 `stable` 分支。
   2. 「未决」的判定：`rc.<N>-v<X.Y.Z>` 存在，且既没有指向同一 commit 的 `v<X.Y.Z>`，也没有对应的 `abandoned-rc.*`。
   3. 新建 `.github/workflows/release-gate.yml`，由 `rc.*-v*` 的 tag 推送触发。三个门禁 job：
      - 测试：复用 `tests.yml` 的 6 个分片。
      - nix：`nix build`，含 TUI 的 npmDeps 哈希校验。
      - 产物：复用 `gitee-release.yml` 的构建 job 与冒烟，只构建不发布。
+     - 扩展：CI-02 落地后，把合并后的 guard job 作为第四条加进来，Lint 到那时自然被覆盖。
   4. 晋级 job 先自己复核三件事：认领的 commit 在远端 main 的历史里；tag 里的版本号等于该 commit 上 `pyproject.toml` 的版本；没有另一个未决认领。本地脚本的校验不能替代 workflow 里的校验，因为能推 tag 的人可以绕过本地脚本。复核通过后，三个门禁 job 里任何一个不是成功（包括被跳过），晋级都不发生。全部成功才在该 commit 上创建附注 tag `vX.Y.Z` 并推送，同时把远端的 `stable` 分支指到同一个 commit，供 RL-04 使用。
   5. rc tag 不匹配三个发布 workflow 的任何触发模式，不会误发产物。
-- **验收**：`tests/scripts/test_release_gate.py` 断言 N 递进、存在未决 rc 时第二次认领被拒、abandon 后可重新认领、`ui-tui/package-lock.json` 比 `nix/tui.nix` 新的 commit 被拒，并用 `fnmatch` 断言 `rc.1-v0.7.5` 不匹配三个 workflow 文件的 tag 模式。晋级判定单独有测试：三个门禁 job 里任何一个失败或被跳过，晋级都不发生；复核的三件事有任何一件不成立，晋级也不发生。
+- **验收**：`tests/scripts/test_release_gate.py` 断言 N 递进、存在未决 rc 时第二次认领被拒、abandon 后可重新认领、`ui-tui/package-lock.json` 比 `nix/tui.nix` 新的 commit 被拒，并用 `fnmatch` 断言 `rc.1-v0.7.5` 不匹配三个 workflow 文件的 tag 模式。晋级判定单独有测试：三个门禁 job 里任何一个失败或被跳过，晋级都不发生；复核的三件事有任何一件不成立，晋级也不发生。`mirror` 在 gitee 的 main 不含目标 commit 时拒绝执行，含时才推送，git 操作全部 mock。
 - **风险与未决细节**：
   - 用 `GITHUB_TOKEN` 推出的 tag 不会触发其他 workflow。晋级 job 需要改用 GitHub App token。仓库已有这套凭据，`nix-lockfile-fix.yml` 的 auto-fix-main 就用它直推 main。App token 推 tag 能否触发下游 workflow，需实施时验证。
-  - 门禁取哪三条 lane。测试、nix、产物构建三项目前可以做到全绿：发版提交 `f870a6f` 的 CI 记录里只有 `Nix` 是红的。`CodeQL` 在同一提交上因 SARIF 上传失败而红，属于基础设施抖动，等它稳定后再决定要不要纳入门禁。
-  - gitee 远端的最终 tag 需要另外镜像。
+  - 门禁的组成已定，见裁决。背景：测试、nix、产物构建三项目前可以做到全绿。扫描类 workflow 不纳入，因为它们的成功只说明扫描跑完了，不代表没有告警；`CodeQL` 在推送密集时会因 GitHub API 限流而失败（§九 X-4），而发版当天正是 workflow 最密集的时候。
+  - gitee 的镜像由本地的 `mirror` 子命令完成，gitee 的凭据只留在本机。gitee 的 main 经常落后于 GitHub，nix bot 直推之后要靠 fetch、rebase 和 force-with-lease 收敛，这条现有流程不变。
   - 每个版本多构建一次产物，发布耗时变长。
 - **依赖**：RL-01（硬依赖）。
 
 #### RL-03 · 更新器兼容面冻结（原 B3 的一半）｜S–M｜P2
+
+- **裁决**（2026-12-12）：升级支持范围取最近 12 个月内的全部 SemVer tag，不足 3 个时取最近 3 个。另并入一个小修复：pip 更新路径在包上 PyPI 之前不执行升级命令。
 
 - **上游参照**：`tests/compat/old_updater_surface.json` 与同目录 README。已经在运行的旧更新器，在 checkout 被替换之后做下一次惰性导入时，读的是新树。删掉一个模块名，所有旧版本的更新都会在半新的树上中断。
 - **不照搬**：上游 1,726 行的 JSON 和它的 PM 迁移历史审计，那部分与其 PM 迁移强耦合。
@@ -193,11 +201,16 @@
   - `intellect_constants`：`get_intellect_home`、`display_intellect_home`
 
   另有 `intellect_cli.__version__`。其中一部分在 `git pull` 之后才执行。仓库经历过 `cli.py` 拆到 `intellect_cli/`，正是会打断旧更新器的那类改动。现在没有任何测试保护这条边界。
+
+  五个入口函数从最早的 tag v0.6.5（2026-06-18）起都在同一个文件里。仓库一共只有 9 个 tag，最近 3 个集中在 2026-10-03 到 10-11 的 8 天里，之后没有发过版。按「最近 3 个版本」取，只会覆盖这 8 天之后安装的用户。我统计了五个函数体内的导入（含标准库）：9 个 tag 各 43 条，并集也是 43 条，没有任何名字只存在于旧 tag 里，所以把范围放宽到全部 9 个 tag 不增加冻结面。被调函数那一层没有统计。
+
+  另有一处相关的事实。`_cmd_update_pip` 假定 `intellect-agent` 在 PyPI 上，会执行 `pip install --upgrade intellect-agent`，并另外尝试升级 `intellect_community_core`。这两个包目前都不在 PyPI 上，这条路走不通。只影响没有 `.git` 目录、也没有安装方式戳的安装；`recommended_update_command_for_method("pip")` 给出的也是指向 PyPI 的升级命令。
 - **设计**：
-  1. 新建 `scripts/audit_updater_surface.py`。对一组 release tag（默认最近 3 个 SemVer tag），用 `git show <tag>:<path>` 取出更新入口函数，用 AST 收集函数体内的导入（模块与导入名），求并集，写入 `tests/fixtures/updater_surface.json`，并记录每个名字来自哪个 tag、哪个函数。入口函数按名字在 `cli.py` 与 `intellect_cli/main.py` 里查找。再沿调用图走一层：入口函数直接调用的、定义在 `intellect_cli/` 内的函数，其函数体内的导入一并收入。只看入口函数自身会漏掉被调函数里的惰性导入。
+  1. 新建 `scripts/audit_updater_surface.py`。对一组 release tag（最近 12 个月内的全部 SemVer tag，不足 3 个时取最近 3 个；现在是全部 9 个），用 `git show <tag>:<path>` 取出更新入口函数，用 AST 收集函数体内的导入（模块与导入名），求并集，写入 `tests/fixtures/updater_surface.json`，并记录每个名字来自哪个 tag、哪个函数。入口函数按名字在 `cli.py` 与 `intellect_cli/main.py` 里查找。再沿调用图走一层：入口函数直接调用的、定义在 `intellect_cli/` 内的函数，其函数体内的导入一并收入。只看入口函数自身会漏掉被调函数里的惰性导入。
   2. 新增 `tests/ci/test_updater_surface.py`：对冻结算术里的每个 `(module, name)`，断言模块能导入且属性存在。模块若以别名 shim 的形式注册，也算通过。全部被跳过时测试失败。
   3. 写一份两段式的 runbook：要重命名或移动更新路径用到的模块，就保留 shim；要把旧版本移出支持范围，就重生成冻结算术。
-- **验收**：`test_updater_surface.py` 在当前树上全绿。`test_audit_detects_rename` 在临时 fixture 里把一个冻结名改成不存在的，测试变红并列出名字。`test_surface_covers_release_tags` 断言 JSON 记录的 tag 集合覆盖最近 N 个 SemVer tag，防止支持范围被悄悄缩小。
+  4. pip 更新路径的修正，来自 §九 X-6。`check_via_pypi()` 返回 `None`，即查不到这个包的最新版本时，`_cmd_update_pip` 不执行任何升级命令，改为说明没有查到可用的发布版本、当前安装可能不是从 PyPI 安装的。`recommended_update_command_for_method("pip")` 不再无条件返回 PyPI 命令。它是纯函数，不做网络请求，判定方式实施时定，优先用不需要联网的本地证据。`check_via_pypi` 本来就在冻结面里，旧版本的更新器拉到新代码后会走到修正后的行为。将来 PyPI 发布上线后这段逻辑不用改，查得到版本就走原有的升级路径。
+- **验收**：`test_updater_surface.py` 在当前树上全绿。`test_audit_detects_rename` 在临时 fixture 里把一个冻结名改成不存在的，测试变红并列出名字。`test_surface_covers_release_tags` 断言 JSON 记录的 tag 集合覆盖支持范围规则算出的 tag 集合，防止支持范围被悄悄缩小。`_cmd_update_pip` 在 `check_via_pypi` 返回 `None` 时不调用任何升级命令并给出提示；返回新版本号时行为与现状一致。
 - **风险**：旧版本里的动态导入（`importlib.import_module(...)`）静态走查覆盖不到，在 runbook 里写明这个局限。
 
 #### RL-04 · 源码安装 stable 通道（原 B3 的另一半）｜M｜P3
@@ -206,7 +219,7 @@
 - **上游参照**：12 月起，源码安装的 `hermes update` 默认跟 stable 通道（最新 release tag），不再跟 main。通道记录按安装根隔离，不是按 home。
 - **intellect 现状**：`scripts/install.sh` 默认 `BRANCH="main"`，`_cmd_update_check` 默认 `branch="main"`。源码安装的用户更新后拿到的是未发布的 main。安装方式的记录在 `~/.intellect/.install_method`，那是按 home 存的。
 - **设计**：
-  1. 远端维护一个 `stable` 分支。RL-02 晋级时把它更新到发布 commit。
+  1. 远端维护一个 `stable` 分支。RL-02 晋级时把它更新到发布 commit，再由 RL-02 的 `mirror` 子命令镜像到 gitee，否则从 gitee 克隆的源码安装拿不到这个分支。
   2. 通道记录用 `git config intellect.updateChannel stable|main`，存在 checkout 里，天然按安装根隔离，不需要上游的哈希键。
   3. `intellect update --channel stable|main` 切换通道。
   4. 降级守卫：目标不是当前 HEAD 的后代时，要求 `--allow-downgrade`。从 main 切到 stable 就是这种情况。
@@ -217,24 +230,31 @@
 
 #### CI-01 · prompt surface 快照（原 A3）｜M｜P1
 
+- **裁决**（2026-12-12）：矩阵共 6 个 surface，即 cli（两个代表模型族）、telegram、discord、cron，加一个叶子子代理。快照测试作为普通测试进测试分片，不加 CODEOWNERS。
+
 - **上游参照**：`scripts/ci/prompt_surface.py` 把模型在首条用户消息之前看到的一切，确定性地渲染成提交进仓库的快照 `tests/fixtures/prompt_surface/`。每个 surface 一份提示词文本，每个工具 schema 一份 JSON。`tests/ci/test_prompt_surface.py` 重新渲染后逐字节比较，过期即红。快照目录写进 `.github/CODEOWNERS`，改动需要核心维护者审批。审批的意义在于提示词稳定层和工具面直接决定缓存前缀，任何改动都应该有人看一眼。
 - **不照搬**：PR 上的 diff 摘要评论流水线；依赖上游 `tui_gateway` 装载的 desktop surface。
 - **intellect 现状**：装配入口同构。`agent/system_prompt.py::build_system_prompt_parts` 返回稳定、上下文、易变三层。工具 schema 在 `agent/agent_init.py` 生成，后处理链在 `model_tools.py::_compute_tool_definitions`。仓库没有 `.github/CODEOWNERS`，也没有 `.gitattributes`。现有测试都是对单条指南或单个工具名的个体断言，没有任何测试能拦住一行常量改动悄悄改写提示词或工具描述。
 - **设计**：
-  1. 新建 `scripts/ci/prompt_surface.py`。surface 矩阵为 cli（两个代表模型族）、telegram、discord、cron。渲染在一次性子进程和一次性 `INTELLECT_HOME` 里进行，环境变量只留 `PATH`、`HOME`、`INTELLECT_HOME`、`TZ`、`LANG`、`PYTHONHASHSEED`、`PYTHONDONTWRITEBYTECODE`。
+  1. 新建 `scripts/ci/prompt_surface.py`。surface 矩阵共 6 个：cli（两个代表模型族）、telegram、discord、cron，加一个叶子子代理。做法与上游一致，在基准平台上变模型族，在基准模型族上变平台，不做全交叉；上游是 9 个 surface。叶子子代理的工具集被裁剪，按已加载工具裁剪的指导段也随之不同，是系统里工具面差别最大的一个 surface。这一点是从 `build_system_prompt_parts` 的结构推出来的，没有实际渲染对比过。渲染在一次性子进程和一次性 `INTELLECT_HOME` 里进行，环境变量只留 `PATH`、`HOME`、`INTELLECT_HOME`、`TZ`、`LANG`、`PYTHONHASHSEED`、`PYTHONDONTWRITEBYTECODE`。
   2. 确定性靠逐项钉住：`intellect_time.now` 钉固定时刻；`sys.platform` 与 `platform` 模块的各探测函数钉固定值；`tools/registry.py` 的 `_check_fn_cached` 视为全部已配置；环境探测行清空；socket 拒绝连接；bot-mode 关闭；`skip_context_files=True` 加固定 session id；把仓库的 `skills/` 拷进临时 home。输出里的 `INTELLECT_HOME` 与 `HOME` 替换成占位符。
   3. 工具模块导入失败时，渲染整体失败。这是为了防止工具面静默缩水。
   4. 快照写入 `tests/fixtures/prompt_surface/`。新建 `.gitattributes`，该目录强制 LF。
   5. 新增 `tests/ci/test_prompt_surface.py`，用 `python scripts/ci/prompt_surface.py render` 更新快照。
   6. 不加 CODEOWNERS。仓库是单人维护，它带不来第二个评审人。快照 diff 的可见性才是主要收益。
+  7. 其余 16 个平台各有一段自己的平台提示（`agent/prompt_builder.py::PLATFORM_HINTS`，共 19 段）。不为它们各存一份完整快照，改用哈希摘要：提交一份每段提示文本的摘要，任何一段被改动都会在 diff 里出现。
+  8. 排在 CI-04 之后做，让这个比较重的测试文件拿到合理的分片权重。
 - **验收**：
   - `test_committed_prompt_surface_is_current`：改 `prompt_builder.py` 任一常量而不重渲染，测试变红；重渲染后 diff 只含该文本。
   - `test_render_is_deterministic`：同一 checkout 连续渲染两次，字节相等。
   - `test_snapshot_has_no_host_paths`：快照里没有绝对 home 路径。
   - `test_tool_import_failure_fails_render`：一个工具模块导入失败，渲染非零退出。
+- `test_platform_hints_digest`：改动 `PLATFORM_HINTS` 里任一未入矩阵的平台提示，测试变红并指出是哪一段。
 - **风险**：隐藏的主机依赖会让本地与 CI 的字节不一致，靠逐项钉住和确定性测试处理。本机与 CI 的 Python 小版本不同时，进入提示词的版本信息也会让字节不一致，渲染前要把这类输出一并钉住。
 
 #### CI-02 · guard 并单 job（原 A4）｜S–M｜P2
+
+- **裁决**（2026-12-12）：不引入分支保护。顺带把 `codeql.yml` 的 codeql-action 步骤改为钉 commit SHA。
 
 - **上游参照**：`.github/workflows/repo-guards.yml` 把 13 个 guard workflow 合成一个 job，每个检查是一个 step，全部用 `!cancelled()`，一个失败不掩盖其余。
 - **不照搬**：20 条 lane 的变更检测分类器、review 评论流水线、取消重复 run 的逻辑。聚合门与带版本后缀的 required check 也不做，理由见设计。
@@ -251,26 +271,31 @@
   1. 把内联逻辑抽成 `scripts/ci/` 下的脚本：`check_contributor_emails.py`、`check_common_ancestor.py`、`scan_supply_chain.py`（`patterns` 与 `dependency-bounds` 两个子命令）。这一步与 CI-03 共用。
   2. 新建 `.github/workflows/repo-guards.yml`，单 job 多 step：贡献者邮箱、共同祖先、供应链模式、依赖上界、uv lock、Windows footgun、凭据读取审计、ruff 阻断（钉 `ruff==0.17.6`）、hadolint、shellcheck、文档站（仅在 website 变更时跑）。
   3. 旧的 guard workflow 删除。
+  4. 顺带：`codeql.yml` 里三个 `github/codeql-action` 步骤从 `@v3` 改为钉 commit SHA 并加版本注释，符合仓库的钉版政策（§九 X-5）。只换钉法，不改扫描配置。实施时核对 v3 是否仍在维护，CI 日志里已有它依赖的 Node 20 运行时被弃用的警告。
 
-  不做聚合门，也不引入分支保护。上游那套 `All required checks pass (v2)` 的意义是让分支保护只挂一个 check。intellect 现状没有分支保护，单维护者直接推 main，做出来的聚合门没有消费者。要引入分支保护是一个独立的决定，见 §六。
+  不做聚合门，也不引入分支保护。上游那套 `All required checks pass (v2)` 的意义是让分支保护只挂一个 check。intellect 现状没有分支保护，单维护者直接推 main，做出来的聚合门没有消费者。分支保护已裁决不引入：要求必需检查会拒掉对 main 的所有直接推送，所有改动都得走 PR，nix bot 的直推修复也会被挡。两个与直接推送兼容的可选项不在本计划内，是否执行由维护者自行决定，见 §六 6.1 的注。
 - **验收**：`tests/ci/test_scan_supply_chain.py` 用样例 diff 断言危险模式的命中与不命中、依赖上界的违规与合规。抽出来的每个脚本在同一批样例上的结论，与原内联 shell 一致。
 - **风险**：把内联 shell 抽成脚本会悄悄改变判定。抽之前先用同一批样例给内联版本记下结论，抽完逐条比对。
 
 #### CI-03 · 本地与 CI 同源（原 A5）｜S–M｜P2
 
+- **裁决**（2026-12-12）：扩 Makefile，不引入 justfile。
+
 - **上游参照**：`justfile`、`scripts/check`、`lefthook.yml`。`just check` 调 `scripts/check`，那是一张名字到命令的表。CI 的 lint workflow 跑同一条命令，所以本地绿等于 CI 绿。同源靠钉版解析：先找与 pyproject 钉值相同版本的安装，找不到就用 `uvx ruff@<pin>`，绝不静默用 PATH 里的版本。
-- **不照搬**：lefthook 自举链。
-- **intellect 现状**：没有 `justfile`、pre-commit 配置或任何 git hook。`Makefile` 只有安装目标。`scripts/run_tests.sh` 只覆盖测试。三个检查脚本已经存在（`scripts/check-windows-footguns.py`、`scripts/audit_credential_reads.py`、`scripts/lint_diff.py`），但没有统一入口。JS 侧的 eslint、prettier、tsc 有配置，CI 没有任何 job 跑它们。
+- **不照搬**：lefthook 自举链，以及 justfile 本身。
+- **intellect 现状**：没有 `justfile`、pre-commit 配置或任何 git hook。`just` 没有装在开发机上，CI 里也没有。`Makefile` 有 Rust 构建目标和一个 `check` 目标，这个 `check` 只做 `cargo check` 加 5 个文件的语法解析。没有任何地方（Dockerfile、nix、CI）调用 make，改它没有连带影响。`scripts/run_tests.sh` 只覆盖测试。三个检查脚本已经存在（`scripts/check-windows-footguns.py`、`scripts/audit_credential_reads.py`、`scripts/lint_diff.py`），但没有统一入口。JS 侧的 eslint、prettier、tsc 有配置，CI 没有任何 job 跑它们。
 - **设计**：
   1. 抽脚本，与 CI-02 第 1 步相同。
   2. 新建 `scripts/check`，表驱动收录 ruff、ty、Windows footgun、凭据读取审计、供应链模式、依赖上界、uv lock、共同祖先、贡献者邮箱。支持 `--only`、`--staged`、`--base`。`--only` 拼错名字时报错，不会空跑出绿灯。ruff 与 ty 经 `uvx ruff@0.17.6` 这类钉版方式调用。
-  3. 新建 `justfile`：`check`、`test`（转 `scripts/run_tests.sh`）、`fix`。Rust 目标保留在 Makefile。
+  3. 扩 `Makefile`，不引入 justfile：现有的 `check` 改为调用 `scripts/check`，新增 `test`（转 `scripts/run_tests.sh`）与 `fix`。Rust 目标不动。没有 make 的平台直接调用脚本。同源来自 `scripts/check` 里的钉版调用，与外层用什么包装无关。
   4. 可选：`scripts/check --install-hook` 生成原生 git hook，不引入第三方工具。钩子只做 lint，不跑测试。
   5. 同步 `AGENTS.md` 的测试章节。它描述的 `tests/_isolate_plugin.py` 按测试隔离已经不存在，实际是 `scripts/run_tests_parallel.py` 按文件隔离。
-- **验收**：`tests/scripts/test_check_entry.py`：`--only` 给未知名时非零退出；含违规的临时树上 ruff 项非零，干净的树上为零；本地版本与钉值不符时报错并给出目标版本；`--staged` 判定的是将要提交的内容，工作区里放一个违规文件而 index 干净时通过。
+- **验收**：`tests/scripts/test_check_entry.py`：`--only` 给未知名时非零退出；含违规的临时树上 ruff 项非零，干净的树上为零；本地版本与钉值不符时报错并给出目标版本；`--staged` 判定的是将要提交的内容，工作区里放一个违规文件而 index 干净时通过。Makefile 的 `check` 目标转调 `scripts/check`。
 - **风险**：钩子打扰开发者，`--no-verify` 可跳过。
 
 #### CI-04 · 测试分片一致性（原 B1）｜S–M｜P1
+
+- **裁决**（2026-12-12）：权重文件入库，`test_durations.json` 移出跟踪。
 
 - **上游参照**：提交进仓库的整数权重文件 `scripts/run_tests_slice_weights.json`。分片只用这份权重，对排好序的文件做稳定分配，保证每个 job 算出同一个划分。耗时缓存不再参与划分，只用来放大单文件超时和决定提交顺序。失败的文件重试一次并报 FLAKY。
 - **intellect 现状**：`scripts/run_tests_parallel.py` 的 LPT 分片用的是运行时缓存 `test_durations.json`。问题有四个。
@@ -290,6 +315,8 @@
 
 #### CI-05 · 存储后端契约测试（原 B2，缩到首条切片）｜M｜P2
 
+- **裁决**（2026-12-12）：第一条切片选会话存取。两个后端在生产代码里只有两处使用，都在会话存储这条线上：`intellect_state.py` 经 `create_backend` 取 Rust 版，`agent/storage/manager.py` 直接构造 stdlib 版。kanban 不走这两个后端，现在不是可选项。
+
 - **上游参照**：`tests/contracts/`。`conftest.py` 是后端注册表，请求后端夹具的测试自动对所有已注册后端参数化。用例只经公开操作，断言所有后端共同满足的性质。收集时若某条后端绑定用例全部被跳过，收集直接失败。
 - **不照搬**：纯内存的参考后端。intellect 只有两个 SQLite 实现，直接互相参数化即可。也不照搬约 5.6 万行的体量。
 - **intellect 现状**：`agent/storage/sqlite_backend.py` 里有两个同接口的后端，stdlib 的 `SQLiteBackend` 与 Rust 包装的 `RustSQLiteBackend`。`create_backend` 无条件返回 Rust 版。现有的对比测试是 `tests/intellect_state/test_rust_parity.py`，59 个用例，整文件在 Rust 扩展缺席时跳过。覆盖会静默归零：按 2026-09-15 的修复记录，`tests.yml` 在那之前从不构建 Rust 扩展，这类整文件跳过的测试在 CI 里覆盖为零。
@@ -305,7 +332,7 @@
 
 #### AR-01 · 内置工具缺参前置校验（原 C3）｜M｜P2
 
-- **裁决**（2026-12-12）：影子起步，跑满一个发布版本再翻默认值。
+- **裁决**（2026-12-12）：影子起步，跑满一个发布版本再翻默认值。混合批次对齐，挂在同一个开关下，翻默认值时一起生效。
 
 - **上游参照**：`tools/arg_validation.py`。对内置工具的封闭 schema，在 handler 运行之前点名缺失的必选字段。未知参数名不拦截，只在结果里告知。第三方 schema 仅当自己声明了 `additionalProperties: false` 才校验。
 - **intellect 现状**：未知工具名与坏 JSON 的处理已经完整，见 §一。缺必选参数完全不校验：`tools/registry.py::dispatch` 直接调 handler，缺参只能靠 handler 自己报错或抛异常。只有经 `tool_search` 桥接的延迟工具会在 `tools/tool_search.py::validate_deferred_call_args` 里做探测。
@@ -313,22 +340,22 @@
   1. 新建 `tools/arg_validation.py`：`_closed_parameters` 判断封闭 schema，`_missing_and_unknown` 算出缺失与未知的参数名，`call_with_arg_checks` 包住 handler 调用。
   2. 一处接入：`model_tools.py::handle_function_call`，在 `coerce_tool_args` 之后。缺参时返回 `missing required argument(s): <字段名>` 的工具错误。
   3. 影子模式：`tools.arg_validation.enforce` 默认 `false`，只记录「本会拒绝」，不拦截。日志是结构化的单行事件，带工具名、缺失字段和会话 id，这样可以按事件名从 `agent.log` 里统计。`tools/` 下很多 handler 自己给参数兜了默认值，所以翻默认值的条件是：影子日志里抽查不到正当调用被拒。
-  4. 可选：对齐混合批次。上游在一批工具调用里只对无效的调用回错误，有效的照常执行。intellect 现在是整批跳过。
-- **验收**：`tests/tools/test_arg_validation.py`：内置工具缺必选参数时 handler 没被调用且错误点名字段；开放 schema 不拦截；未知参数名不拦截；声明了 `additionalProperties: false` 的插件 schema 拦截未声明参数。若做混合批次，`tests/agent/test_mixed_invalid_batch.py` 断言有效调用产生了真实的工具结果且 strike 没有前进。
+  4. 对齐混合批次，挂在同一个开关下（已裁决）。上游在一批工具调用里只对无效的调用回错误，有效的照常执行。intellect 现在是整批跳过：一批里只要有一个工具名不存在，整批都不执行，只把第一个错误名字回给模型，`_invalid_tool_retries` 满 3 次这一轮以 partial 结束（`agent/conversation_loop.py:3543` 起）。结果是同批里有效的操作被丢掉，要下一轮重新发起；模型反复编造工具名时，它们根本没执行。缺参校验挂在 `handle_function_call` 上，本来就是逐个调用生效。这一步让工具名不存在的情况也是逐个回错误，有效的调用照常执行，3 次上限保留。开关关闭时行为与现状一致，不新增配置键。
+- **验收**：`tests/tools/test_arg_validation.py`：内置工具缺必选参数时 handler 没被调用且错误点名字段；开放 schema 不拦截；未知参数名不拦截；声明了 `additionalProperties: false` 的插件 schema 拦截未声明参数。`tests/agent/test_mixed_invalid_batch.py`：开关打开时，一批里有效的调用产生了真实的工具结果，无效的调用各自得到错误结果，`_invalid_tool_retries` 只前进一次；开关关闭时整批不执行，与现状一致。
 - **风险**：个别工具 schema 声明的 required 与 handler 的实际容忍度不符，会误拒。影子模式缓解。
 
 #### AR-02 · 审批 denial breaker（原 C2 的一半）｜S｜P1
 
-- **裁决**（2026-12-12）：默认开启，阈值 3。
+- **裁决**（2026-12-12）：默认开启，阈值 3。硬止损不做。
 
 - **上游参照**：`approval/gate.py`。按会话累计连续的 smart 拒绝，任何一次批准即复位。达到 `approvals.denial_breaker_threshold`（默认 3，0 关闭）后，拒绝消息里追加一段要求停手的硬文本。断路器只改拒绝的文案，触发之后每次仍然会调用 guardian LLM。它靠更强的停手指令减少重试，不是机械止损。
 - **不做的一半**：「审批随 turn hold」在上游 2026-10-01 被回滚（`afc47d6e4f`）。另外 intellect 的工具调用在 turn 内本来就是串行执行，「hold」没有收益。
-- **intellect 现状**：`tools/approval.py` 是进程级状态（`_pending`、`_session_approved`、`_session_yolo`、`_permanent_approved`）。smart approve 走辅助 LLM。没有断路：模型反复撞同一条被拒的命令时，每次都再烧一次 guardian 调用。
+- **intellect 现状**：`tools/approval.py` 是进程级状态（`_pending`、`_session_approved`、`_session_yolo`、`_permanent_approved`）。smart approve 走辅助 LLM。没有断路：模型反复撞同一条被拒的命令时，每次都再烧一次 guardian 调用。`approvals.mode` 默认是 `manual`，smart 模式要用户自己开，所以本任务只影响开了 smart 模式的用户。smart 拒绝现在只记 debug 级日志，没有可统计的数据。
 - **设计**：
   1. 在 `tools/approval.py` 加 `_denial_tally`、`_record_denial`、`_reset_denials`、`_denial_breaker_addendum`。只在 smart approve 返回拒绝的分支计数。用户手动拒绝不计入。会话级与永久级批准、`/approve` 路径都复位。计数表按会话封顶，最久没被拒绝的先淘汰，否则长驻的 gateway 进程里会话键会无限增长。
   2. 新配置键 `approvals.denial_breaker_threshold`，加进 `DEFAULT_CONFIG` 的 `approvals:` 节，默认 3，0 为关闭。
-  3. 可选的硬止损，本任务不做：触发后同一会话的审批请求不再调用 guardian，直接拒绝，直到有一次批准复位或会话结束。上游没有做这一步。先只做文案升级，看日志里断路的触发频率，再决定要不要加，见 §六。
-- **验收**：`tests/tools/test_approval_denial_breaker.py`：连续 3 次 smart 拒绝后，第 4 次的拒绝消息含断路文本且有 warning 日志；中间一次手动批准使计数复位；阈值为 0 时永不触发；用户手动拒绝不计数；计数表超过上限时淘汰最久没被拒绝的会话。
+  3. 硬止损不做（已裁决）。硬止损是指触发后同一会话的审批请求不再调用 guardian，直接拒绝，直到有一次批准复位或会话结束。上游没有走这一步，风险是连续 3 次拒绝之后，第 4 条本来无害的命令不经审查就被拒。本任务只做文案升级，但每一次 smart 拒绝都记一条带连续计数的结构化日志，不只是触发那一次。跑满一个发布版本后，「计数不小于阈值的拒绝有多少」就是硬止损能省下的 guardian 调用数，以后按这个数据再议。
+- **验收**：`tests/tools/test_approval_denial_breaker.py`：连续 3 次 smart 拒绝后，第 4 次的拒绝消息含断路文本；每一次 smart 拒绝都有一条带连续计数的日志事件；中间一次手动批准使计数复位；阈值为 0 时永不触发；用户手动拒绝不计数；计数表超过上限时淘汰最久没被拒绝的会话。
 - **风险**：计数点必须区分来源。把用户的手动拒绝也算进去会误伤正常交互。
 
 #### AR-03 · 有界自动恢复梯（原 C6）｜S–M｜P2
@@ -346,7 +373,7 @@
 
 #### AR-04 · `cache_ttl` 的 auto 档位（原 C4，缩小范围）｜S｜P3
 
-- **裁决**（2026-12-12）：`cache_ttl: auto` 不设为默认，默认值保持 `5m`，auto 作为可选项。
+- **裁决**（2026-12-12）：`cache_ttl: auto` 不设为默认，默认值保持 `5m`，auto 作为可选项。空闲定时器的验证先不做：默认缓存时长是 5 分钟，空闲窗口很短，只有把 `cache_ttl` 设成 1h 的用户才可能受益。等 auto 档位上线后，如果有用户反馈空闲之后成本跳升，再回头做这个验证。
 
 - **上游参照**：`agent/prompt_cache_clock.py` 与 `agent/prompt_cache_lifecycle/`。每个会话一个缓存时钟，按 usage 里的缓存读写记录推算前缀何时会冷。`prompt_caching.cache_ttl: auto` 是上游默认：机器定节奏的表面用 5m，人打字的表面用 1h。前缀将冷未冷时，如果上下文足够大，就提前压缩一次，换入小的新前缀。压缩本来是唯一允许的上下文变更，所以不破坏缓存不变量。
 - **暂缓的部分**：缓存时钟、过期前压缩、keep-alive warming、路由学习。
@@ -410,28 +437,38 @@
 
 #### SK-01 · skill lock（原 D3 的一半）｜M｜P2
 
+- **裁决**（2026-12-12）：terminal 守卫做最小版，与锁同批；命令里出现 `intellect curator unlock` 时也强制审批。
+
 - **上游参照**：提交 `91c51e04f4`。锁住一个技能后，任何写入路径都改不了它：`skill_manage` 拒绝所有变更动作；`write_file` 与 `patch` 拒绝指向锁定技能目录的路径；`terminal` 在审批之前、甚至在 yolo 模式下也拒绝写进锁定技能的命令。curator 不会自动归档锁定的技能。
 - **intellect 现状**：只有 pin，语义是「curator 豁免」。agent 仍然可以改 pinned 技能，这是有意的，`AGENTS.md` 写明 patch、edit、write_file 对 pinned 技能放行。没有锁。
 - **设计**：
   1. `.usage.json` 侧车加 `locked` 字段，由 `tools/skill_usage.py` 读写。`intellect curator` 加 `lock` 与 `unlock` 两个动词。
   2. pin 与锁的分工写进文档：pin 管自动流程，锁管所有写入路径。
   3. 第一阶段 enforcement：`skill_manage` 的变更动作拒绝；`tools/file_tools.py::_check_sensitive_path` 拒绝锁定技能目录与侧车文件的写入；curator 跳过。
-  4. 终端守卫，与前三步同批做最小版：命令里出现被锁定技能的路径时，强制走审批，yolo 模式下也不放过。写在 Python 侧的审批检查里，不进 Rust 的正则层，因为需要解析路径。没有这一步，一条重定向命令就能写进锁定的技能，前三步给出的是假安全感。
-- **验收**：`tests/tools/test_skill_lock.py`：锁定的技能被 `skill_manage` 的 patch、write、delete 拒绝；`write_file` 与 `patch` 指向锁定目录时被拒；terminal 执行写向锁定目录的命令时需要审批，yolo 模式下也需要；解锁后恢复；侧车损坏时只对自动流程失败关闭，不会冻结所有技能编辑。
+  4. 终端守卫，与前三步同批做最小版：命令里出现被锁定技能的路径时，强制走审批，yolo 模式下也不放过。写在 Python 侧的审批检查里，不进 Rust 的正则层，因为需要解析路径。没有这一步，一条重定向命令就能写进锁定的技能，前三步给出的是假安全感。再补一条触发条件：命令里调用 `intellect curator unlock` 时同样强制审批。没有这一条，agent 可以用终端直接把锁解掉，前三步的拒绝都能绕过；上游也是这样做的。
+
+     最小版有两个已知局限。其一是误报：只是读取被锁技能的命令，比如 cat 和 grep，也会弹审批。其二是漏报：先进到技能目录再写相对路径、运行时拼出来的路径、解压到技能目录，都识别不到。它挡的是无意的改动和 agent 自己的改动，不是防一个存心绕过的人。上游的 `tools/skill_lock.py` 解析 shell 语法（重定向目标、`cd`、环境变量、`find -delete`、解压、内联脚本），并且是硬拒绝，只对本地终端后端生效，锁记录读不出来时按全部上锁处理。锁要是安全边界时才需要做到那个程度。
+- **验收**：`tests/tools/test_skill_lock.py`：锁定的技能被 `skill_manage` 的 patch、write、delete 拒绝；`write_file` 与 `patch` 指向锁定目录时被拒；terminal 执行写向锁定目录的命令时需要审批，yolo 模式下也需要；terminal 执行 `intellect curator unlock` 时同样需要审批；解锁后恢复；侧车损坏时只对自动流程失败关闭，不会冻结所有技能编辑。
 - **风险**：与 pin 的语义容易混，靠文档和 CLI 输出里的状态区分。
 
 #### SK-02 · 技能扫描规则与信任根对齐（原 D3 的另一半）｜S–M｜P3
 
-- **intellect 现状与上游的差距**：intellect 的 `tools/skills_guard.py` 是 963 行，`TRUSTED_REPOS` 只有 `openai/skills` 与 `anthropics/skills`。上游同名文件是 1,215 行，`SCANNER_VERSION` 为 `skills-guard-v17`，`TRUSTED_REPOS` 有 10 个，另有独立的 `tools/skills_guard_credentials.py`。两边同源但已分叉，不是简单的落后。
+- **裁决**（2026-12-12）：`TRUSTED_REPOS` 不扩充，只对齐扫描规则。
+
+- **intellect 现状与上游的差距**：intellect 的 `tools/skills_guard.py` 是 963 行，`TRUSTED_REPOS` 有 4 个：`openai/skills`、`anthropics/skills`、`huggingface/skills`、`NVIDIA/skills`。上游同名文件是 1,215 行，`SCANNER_VERSION` 为 `skills-guard-v17`，`TRUSTED_REPOS` 有 10 个，多出的 6 个是 wandb、qdrant、pinecone-io、makenotion、Airtable、Shopify 的技能仓库，另有独立的 `tools/skills_guard_credentials.py`。两边同源但已分叉，不是简单的落后。
+
+  两边的 `INSTALL_POLICY` 相同：来自信任仓库的技能即使有 high 级别的发现也允许安装，社区仓库在同样情况下会被拦。所以每加一个信任仓库都是放宽一道门。
 - **设计**：
   1. 先做 diff：抽出两边的模式 id，分成 intellect 独有、上游独有、共有三类。
   2. 移植上游独有的模式及其测试。只移植，不覆盖 intellect 独有的部分。
   3. 加 `SCANNER_VERSION`，让扫描报告可以互相比较。
-  4. `TRUSTED_REPOS` 是否扩充是信任决策，见 §六。
+  4. `TRUSTED_REPOS` 不扩充（已裁决）。等确实需要从上游多出的 6 个仓库安装技能、并且被拦住时，再逐个评估后加。
 - **验收**：每条移植的模式有一条命中测试和一条不命中测试，放在 `tests/tools/` 下现有的 skills guard 测试里。
 - **风险**：新模式可能对 bundled 技能误报。移植后对 `skills/` 与 `optional-skills/` 全量扫一遍，零误报才合入。
 
 #### PL-01 · 插件安装钉版与声明核对（原 D2，不建 catalog）｜M｜P2
+
+- **裁决**（2026-12-12）：声明与实际不符时先告警。
 
 - **上游参照**：catalog 条目强制 40 字符 commit SHA pin，loader 拒绝分支、tag 与短 SHA；SHA bump 须新 PR 复审；manifest 声明的 `capabilities` 与实际注册不符按安全问题处理。
 - **不照搬**：catalog 本身、live refresh、kill list、review disclosure。这些都需要一个托管注册表。
@@ -440,12 +477,16 @@
   1. 安装支持 `<仓库>@<ref>`。clone 之后解析 `git rev-parse HEAD`，把来源 URL、commit、ref、安装时间记进 `get_intellect_home()/plugins/.plugin-sources.json`。
   2. `intellect plugins update <name>` 先显示旧 commit 与新 commit，确认后才移动。带 `@ref` 安装的插件是钉住的，没有 `--force` 不动。
   3. `intellect plugins list` 显示短 commit。HEAD 与记录不一致时标「已修改」。
-  4. 声明核对：`PluginManager._load_plugin` 在 `register()` 之后，比较经 `ctx.register_tool` 实际注册的工具与 `plugin.yaml` 的 `provides_tools`。只在 manifest 声明了 `provides_tools` 时比较，不声明不告警。不一致时先告警。
+  4. 声明核对：`PluginManager._load_plugin` 在 `register()` 之后，比较经 `ctx.register_tool` 实际注册的工具与 `plugin.yaml` 的 `provides_tools`。只在 manifest 声明了 `provides_tools` 时比较，不声明不告警。不一致时先告警（已裁决）。
+
+     92 个捆绑插件的 manifest 里只有 `google_meet` 与 `spotify` 声明了 `provides_tools`，所以这项核对在起步时影响面很小，直接拒绝的理由不足。它的价值在第三方插件声明了却不符的情况。告警记成结构化日志，便于以后决定是否升级为拒绝。`provides_tools` 要同时写进插件编写文档，否则这项功能落地时基本是空的。
   5. 安装时复用 `tools/skills_guard.py` 的静态扫描，对插件目录出一份发现报告，只提示不拦截。这是上游 install scan 的对应物，不需要新写扫描器。
 - **验收**：`tests/intellect_cli/test_plugins_pin.py`：`@sha` 安装会检出该 sha 并记录；update 没有强制选项时不移动钉住的插件；HEAD 与记录不一致时 list 标「已修改」；声明与实际不符时给出告警，未声明时不告警；安装一个含危险模式的 fixture 插件时会打印扫描发现。git 操作全部 mock。
 - **风险**：来源记录文件在 home 下，备份与迁移工具（`intellect backup`）要把它带上。
 
 #### PL-02 · qqbot 与 wecom_callback 补齐插件化（原 D1，改写）｜S–M｜P3
+
+- **裁决**（2026-12-12）：做，排最后。它是纯结构调整，也是 20 项里最适合砍的一项：不打算继续给 core 瘦身的话，不做没有损失。
 
 - **现状**：见 §一 第一行。这两个是 core 里仅剩的真实实现：`gateway/platforms/qqbot/` 是一个包（adapter、chunked_upload、crypto、keyboards、onboard、utils 等），`gateway/platforms/wecom_callback.py` 是 425 行。
 - **设计**：按 P3-10 已有的模式迁移。实现移到 `plugins/platforms/qqbot/` 与 `plugins/platforms/wecom_callback/`，加 `kind: platform` 的 `plugin.yaml`。`gateway/platforms/` 下的原路径保留为真别名（`sys.modules[__name__] = _impl`），这样调用方的模块级导入与测试的 `monkeypatch.setattr` 都不用改。
@@ -519,6 +560,12 @@
 | 配置支持地板 | D5 | 只有 13 个版本分支，不值得引入机制 |
 | optional-skills 六个新分类同步 | 清单外 | 共 9 个技能，按需逐个移植并过 HARDLINE 标准 |
 | 内存参考后端 | B2 的一部分 | 只有两个 SQLite 实现 |
+| 审批硬止损 | AR-02 的延伸 | 等文案升级跑满一个发布版本，按带计数的拒绝日志再定 |
+| 扫描类 workflow 进发布门禁 | RL-02 的延伸 | 扫描 job 成功只说明扫描跑完了；CodeQL 在推送密集时因 GitHub API 限流失败，见 §九 X-4 |
+| 分支保护的必需检查 | CI-02 的延伸 | 会拒掉对 main 的直接推送，nix bot 的直推修复也会被挡 |
+| `TRUSTED_REPOS` 扩充 | SK-02 的延伸 | 每加一个信任仓库都是放宽一道门 |
+| PyPI 发布与 ACP registry 提交 | 线外，见 §九 X-6、X-7 | 单独立项；wheel 必须带 Rust 扩展，要按平台构建 |
+| 空闲定时器的验证 | AR-04 的延伸 | 默认 5 分钟的空闲窗口很短，受益面小 |
 
 ---
 
@@ -526,7 +573,7 @@
 
 ### 6.1 已裁决（2026-12-12，按建议）
 
-以下 7 项已定，并写回各任务的定义。
+第一轮定下 7 项，第二轮定下 18 项，共 25 项，都已写回各任务的定义。
 
 | # | 问题 | 裁决 |
 |---|---|---|
@@ -538,30 +585,37 @@
 | 6 | AR-04：`cache_ttl: auto` 是否成为默认 | 保持 `5m`，auto 可选。1h 档的写入价格更高 |
 | 7 | AR-02 与 AR-03 的默认值：断路阈值取 3、恢复梯取 5 轮是否合适，是否默认开启 | 断路默认开；恢复梯默认 5 轮，cron 关闭 |
 
-### 6.2 待定，可在实施前定
+### 6.2 第二轮裁决（2026-12-12，按建议）
 
-以下 18 项各带一条建议，建议在每个批次开工细化时定下。#12、#13、#18 的建议在评审后改过，#22 至 #25 是评审新增。
+原待定的 18 项已全部定下。第二轮先逐项对着代码和 CI 记录核对，其中 4 项的结论与初稿的建议不同（#10、#14、#24、#25），4 项的结论不变但做法有补充（#11、#17、#18、#22）。核对记录见 §九 9.7。
 
-| # | 问题 | 建议 |
+| # | 问题 | 裁决 |
 |---|---|---|
-| 8 | RL-02：门禁包含哪些 job | 测试 6 分片、nix、产物构建 |
-| 9 | RL-02：最终 tag 如何镜像到 gitee | `release_semver.py` 在本地推 |
-| 10 | RL-03：升级支持范围 | 最近 3 个 SemVer 版本 |
-| 11 | CI-01：surface 矩阵 | cli 两个模型族、telegram、discord、cron |
-| 12 | CI-01：快照测试怎么进 CI | 进测试分片，和其他测试一样跑；不加 CODEOWNERS（评审后修改） |
-| 13 | CI-02：是否顺带引入分支保护 | 先不引入。现状没有保护，单维护者直接推 main；聚合门留到引入保护时再做（评审后修改） |
-| 14 | CI-03：用 justfile 还是扩 Makefile | justfile |
+| 8 | RL-02：门禁包含哪些 job | 先取三条：测试 6 分片、nix、产物构建与冒烟。CI-02 落地后把合并后的 guard job 作为第四条加进来 |
+| 9 | RL-02：最终 tag 如何镜像到 gitee | `release_semver.py` 的 `mirror` 子命令在本地推。推之前确认 gitee 的 main 已包含目标 commit |
+| 10 | RL-03：升级支持范围 | 最近 12 个月内的全部 SemVer tag，不足 3 个时取最近 3 个（与初稿不同） |
+| 11 | CI-01：surface 矩阵 | cli 两个模型族、telegram、discord、cron，加一个叶子子代理，共 6 个；其余 16 个平台的提示用哈希摘要覆盖 |
+| 12 | CI-01：快照测试怎么进 CI | 进测试分片，和其他测试一样跑；不加 CODEOWNERS；排在 CI-04 之后 |
+| 13 | CI-02：是否顺带引入分支保护 | 不引入。见本节末尾的注 |
+| 14 | CI-03：用 justfile 还是扩 Makefile | 扩 Makefile，不引入 justfile（与初稿不同） |
 | 15 | CI-04：权重文件入库，`test_durations.json` 移出跟踪 | 是 |
-| 16 | CI-05：首条 seam 选会话存取还是 kanban | 会话存取 |
-| 17 | AR-01：是否对齐混合批次 | 对齐 |
-| 18 | SK-01：terminal 守卫做到什么程度 | 做最小版，与锁同批（评审后修改，原建议是先不做） |
-| 19 | SK-02：`TRUSTED_REPOS` 是否扩充，扩到哪些 | 先只对齐扫描规则 |
-| 20 | PL-01：声明与实际不符时告警还是拒绝 | 先告警 |
+| 16 | CI-05：首条切片选会话存取还是 kanban | 会话存取。kanban 不走这两个后端，现在不是可选项 |
+| 17 | AR-01：是否对齐混合批次 | 对齐，挂在 AR-01 的同一个开关下，翻默认值时一起生效 |
+| 18 | SK-01：terminal 守卫做到什么程度 | 最小版，与锁同批；命令里出现 `intellect curator unlock` 时也强制审批 |
+| 19 | SK-02：`TRUSTED_REPOS` 是否扩充，扩到哪些 | 不扩充，只对齐扫描规则 |
+| 20 | PL-01：声明与实际不符时告警还是拒绝 | 告警，并把 `provides_tools` 写进插件编写文档 |
 | 21 | PL-02：是否做 | 做，排最后 |
-| 22 | AR-02：是否加硬止损，即触发后跳过 guardian 直接拒绝 | 先只做文案升级，看日志里的触发频率再定（评审新增） |
-| 23 | AR-04：是否为过期前压缩做一次空闲定时器的验证 | 先不做。auto 档位单独交付（评审新增） |
-| 24 | RL-02：CodeQL 与 Security Scan 是否纳入门禁 | 等 CodeQL 的 SARIF 上传稳定后再纳入（评审新增） |
-| 25 | SemVer 是否发 PyPI。PyPI 上没有 `intellect-agent`，而 ACP 清单的 `uvx` 钉与 pip 升级提示都指向它 | 先确认 ACP 清单是否已提交；未提交就先修正清单与提示（评审新增，线外发现） |
+| 22 | AR-02：是否加硬止损，即触发后跳过 guardian 直接拒绝 | 不加。每次 smart 拒绝都记一条带连续计数的日志，跑满一个发布版本后按数据再议 |
+| 23 | AR-04：是否为过期前压缩做一次空闲定时器的验证 | 先不做 |
+| 24 | RL-02：CodeQL 与 Security Scan 是否纳入门禁 | 不纳入。失败原因是 GitHub API 限流，不是 SARIF 上传（与初稿不同） |
+| 25 | SemVer 是否发 PyPI | 现在不发，也不提交 ACP registry。清单从未提交过，已核实。把「PyPI 发布」登记为计划外的待定任务；pip 更新路径的小修复并入 RL-03（与初稿不同） |
+
+**#13 的注。** 两个与直接推送兼容的可选项不在本计划内，是否执行由维护者自行决定，不做也不影响任何任务。
+
+- 在 GitHub 上给 main 加一条只禁 force-push 和删除的规则。它不影响直接推送，但要打开「对管理员也生效」，否则对仓库所有者是空操作。gitee 那边不要做，那里有 force-with-lease 收敛的流程。
+- 给 `v*` tag 加一条创建规则，限制谁能创建版本 tag，让「只有晋级 job 能产生最终 tag」由平台保证。
+
+分支保护解决不了「红了没人知道」。那需要的是失败通知，不在本计划里。
 
 ### 6.3 沿自上一份文档、未纳入本计划的裁决
 
@@ -573,7 +627,7 @@
 
 ## 七、未核实项
 
-第一轮评审关闭了一批未核实项，结论记在 §九。仍未核实的如下。
+第一轮评审和第二轮核对各关闭了一批未核实项，结论记在 §九。仍未核实的如下。
 
 - GitHub App token 推 tag 能否触发下游 workflow（RL-02 的关键假设）。
 - 各 provider 的 extract 结果是否都带得出最终 URL。Parallel、Exa、Keenable 的返回结构没有逐个读，Firecrawl 的 keyless 端点是否返回 `metadata.url` 也没有抓过真实响应。WE-01 第 2 步依赖这一点。
@@ -581,8 +635,11 @@
 - intellect 流式文本累积的准确属性名（AR-03「已有文本不进梯子」守卫的锚点）。
 - `build_skills_system_prompt` 在空白 `INTELLECT_HOME` 下的行为，以及是否有现成的「同步 bundled 技能到 home」函数（CI-01 渲染器可能要自己拷）。
 - `agent/tool_executor.py` 与 `conversation_loop.py` 的职责分界，只读了后者一侧。
-- `acp_registry/agent.json` 是否已经提交给 ACP registry。
-- 后排的五项（AR-05、RL-04、PL-02、AR-04、SK-02）和 CI-05 只核对了事实，没有深审设计。
+- 叶子子代理的提示是否确实与主会话不同，即 CI-01 的第 6 个 surface。现在只从 `build_system_prompt_parts` 按已加载工具裁剪指导段的结构推断，没有实际渲染对比。
+- CodeQL 在 2026-11-26、27 的 8 次 main 推送失败里，日志确认是 GitHub API 限流的有 5 次；其余 3 次没有取到可读的错误行。dependabot PR 上的失败原因没有查。
+- RL-03 第 4 步里，`recommended_update_command_for_method("pip")` 用什么本地证据判定「不是从 PyPI 安装」没有定，实施时先确认有没有这样的证据。
+- CI-02 第 4 步要钉的 codeql-action commit SHA，以及 v3 是否仍在维护，实施时核对。
+- 后排的四项（AR-05、RL-04、PL-02、AR-04），加上批次 4 的 SK-02 和 CI-05，只核对了事实，没有深审设计。
 
 ---
 
@@ -596,9 +653,9 @@
 
 ---
 
-## 九、评审记录（第一轮，2026-12-12）
+## 九、评审与核对记录（2026-12-12）
 
-评审对象是本计划的初稿。做法是先验证初稿里的承重假设，再逐项审设计。验证只读代码、CI 记录和两个远端的状态，没有运行任何测试。
+评审对象是本计划的初稿。做法是先验证初稿里的承重假设，再逐项审设计。验证只读代码、CI 记录和两个远端的状态，没有运行任何测试。9.1 至 9.6 是第一轮的记录，其中列为待定的项（#8 至 #25）已在 9.7 的第二轮核对里全部定下。
 
 **结论**：方向成立。初稿有两处设计缺陷和三处说过头的论据，全部出自初稿自己的推理，已在本次修订中改掉。修订后可以进入批次 1 的细化。
 
@@ -650,13 +707,57 @@
 
 | ID | 发现 | 影响 |
 |---|---|---|
-| X-1 | PyPI 上没有 `intellect-agent`。JSON 接口与 simple 索引都返回 404。`acp_registry/agent.json` 的 `uvx` 钉 `intellect-agent[acp]==0.7.4` 与 `recommended_update_command` 给 pip 用户的升级提示，都指向这个不存在的包 | 待定 #25 |
-| X-2 | main 没有分支保护。所有 CI 检查都是提示性的，红了不拦截任何推送或合并 | 见 R-08、待定 #13 |
+| X-1 | PyPI 上没有 `intellect-agent`。JSON 接口与 simple 索引都返回 404。`acp_registry/agent.json` 的 `uvx` 钉 `intellect-agent[acp]==0.7.4` 与 `recommended_update_command` 给 pip 用户的升级提示，都指向这个不存在的包 | 已裁决（#25），见 9.7 |
+| X-2 | main 没有分支保护。所有 CI 检查都是提示性的，红了不拦截任何推送或合并 | 见 R-08；已裁决不引入（#13） |
 | X-3 | `Build Skills Index` 定时任务在 12 月 2 日到 9 日连续失败，12 月 10 日起恢复成功。期间没有任何机制提醒 | X-2 的一个实例。已自愈，不需要处理 |
-| X-4 | `CodeQL` 在 `f870a6f` 上因 SARIF 上传失败而红，与代码无关 | 待定 #24 |
+| X-4 | `CodeQL` 在 `f870a6f` 上变红，与代码无关。第一轮记成「SARIF 上传失败」，第二轮核对日志后更正为 GitHub API 限流，见 9.7 | 已裁决不纳入门禁（#24） |
 
 ### 9.6 评审没有覆盖的
 
 - 没有运行测试。R-14 提到的两个 600 秒文件没有复现。
 - 后排五项与 CI-05 只核对了事实，设计没有深审。
 - RL-02 的 GitHub App token 能否触发下游 workflow，是文档层面的推断，没有实测。
+
+### 9.7 第二轮核对（2026-12-12）
+
+对象是原待定的 18 项。做法与第一轮相同，逐项对着代码、CI 记录和两个远端核对，没有运行任何测试。核对后 18 项全部定下，裁决见 §六。
+
+**与初稿的建议不同的 4 项**
+
+| # | 初稿的建议 | 核对到的事实 | 改为 |
+|---|---|---|---|
+| 10 | 升级支持范围取最近 3 个 SemVer 版本 | 仓库一共只有 9 个 tag，最近 3 个集中在 8 天里，之后两个月没有发版。五个更新入口函数体内的导入在 9 个 tag 上完全相同 | 最近 12 个月内的全部 tag，不少于 3 个 |
+| 14 | 新建 justfile | `just` 没有装在开发机上，CI 里也没有。`Makefile` 已有一个只做 `cargo check` 的 `check` 目标。没有任何地方调用 make | 扩 Makefile |
+| 24 | 等 CodeQL 的 SARIF 上传稳定后再纳入 | 失败原因是 GitHub API 限流，推送密集时反复出现，每周的定时扫描是绿的。扫描 job 成功不代表没有告警 | 不纳入，不设前提 |
+| 25 | 先确认 ACP 清单是否已提交 | 上游 registry 仓库里没有 `intellect-agent`，也没有相关 PR。整条 pip 更新路径都假定包在 PyPI 上 | 现在不发 PyPI，小修复并入 RL-03 |
+
+**做法有补充的 4 项**：#11 加叶子子代理与平台提示的哈希摘要；#17 明确挂在 AR-01 的同一个开关下；#18 加 `intellect curator unlock` 这条触发条件；#22 要求每次 smart 拒绝都记带计数的日志。
+
+**更正的事实**
+
+| 位置 | 原文 | 更正 |
+|---|---|---|
+| 9.5 X-4、RL-02 风险项 | CodeQL 因 SARIF 上传失败而红 | GitHub API 限流。8 次 main 推送失败里日志确认的有 5 次，含 `f870a6f` 那次，它随后报的是 `Maximum retry attempts exhausted (4), aborting database upload` |
+| CI-03 现状 | `Makefile` 只有安装目标 | 有 Rust 构建目标和一个 `check` 目标 |
+| SK-02 现状 | `TRUSTED_REPOS` 只有 2 个 | 有 4 个，多出 `huggingface/skills` 与 `NVIDIA/skills` |
+| §七 | 把 SK-02 列在后排 | §3.1 列在批次 4，以后者为准 |
+
+**第二轮新增的线外发现**
+
+| ID | 发现 | 去向 |
+|---|---|---|
+| X-5 | `codeql.yml` 里三个 `github/codeql-action` 步骤用的是 `@v3` 浮动 tag，没有按仓库政策钉 commit SHA。CI 日志在警告 v3 依赖的 Node 20 运行时已被弃用 | CI-02 第 4 步 |
+| X-6 | 整条 pip 更新路径假定 `intellect-agent` 在 PyPI 上，并另外尝试升级 `intellect_community_core`。两个包都不在 PyPI 上，这条路走不通。只影响没有 `.git` 目录、也没有安装方式戳的安装 | RL-03 第 4 步 |
+| X-7 | `acp_registry/agent.json` 从未提交给 ACP registry。上游仓库里没有这个目录，文件树里没有相关路径，也没有相关 PR。网站文档已写明 registry 条目尚未可用，所以清单只是一份待提交的稿子 | #25 |
+| X-8 | 开发机上没有装 nix，RL-01 第 2 步在发版前本地刷新 nix 哈希总是跳过 | 已写进 RL-01，nix 哈希靠 RL-02 的认领校验兜底 |
+
+**登记为计划外的待定任务**
+
+- PyPI 发布。Rust 扩展是必需的运行时依赖，wheel 必须带原生扩展，要按平台和架构分别构建。现有的 Publish to PyPI workflow 只在 ubuntu 上用 setuptools 打包，按 pyproject 的注释判断打出来的 wheel 不含 Rust 扩展，这一点没有实测。等发布门上线后再评估，它可以作为门禁的一条接进去。
+- 失败通知。Build Skills Index 连红 8 天没有任何提醒（X-3），分支保护解决不了这个。
+
+**第二轮没有覆盖的**
+
+- 没有运行任何测试。
+- CodeQL 的 8 次 main 推送失败里，有 3 次没有取到可读的错误行；dependabot PR 上的失败原因没有查。
+- 上游 registry 的 PR 搜索只按「intellect」匹配标题和正文，没有用其他关键词复查。

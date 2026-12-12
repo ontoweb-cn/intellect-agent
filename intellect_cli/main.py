@@ -9042,10 +9042,25 @@ def cmd_update(args):
 def _cmd_update_pip(args):
     """Update Intellect via pip (for PyPI installs)."""
     from intellect_cli import __version__
+    from intellect_cli.banner import check_via_pypi
     from intellect_cli.config import is_uv_tool_install
 
     print(f"→ Current version: {__version__}")
     print("→ Checking PyPI for updates...")
+
+    # RL-03 guard: the upgrade commands below target the `intellect-agent`
+    # package on PyPI. When PyPI cannot tell us the latest published version
+    # (package not published, or network failure), running them anyway just
+    # fails noisily — or worse, upgrades some other copy. Gate here instead.
+    if check_via_pypi() is None:
+        print("✗ Could not determine the latest published version on PyPI.")
+        print("  Either the network is unavailable or the intellect-agent")
+        print("  package is not published to PyPI, which means this install")
+        print("  probably did not come from there and must not be upgraded")
+        print("  through it.")
+        print("  If this is a source/git checkout, run `intellect update` from")
+        print("  the checkout directory instead.")
+        sys.exit(1)
 
     uv = shutil.which("uv")
     in_venv = sys.prefix != sys.base_prefix

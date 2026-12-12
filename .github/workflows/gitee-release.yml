@@ -16,6 +16,19 @@ on:
         description: 'Existing release tag (e.g. v0.6.4 or v2026.6.16)'
         required: true
         type: string
+  # Reusable: release-gate.yml calls this for the artifact lane with
+  # publish=false — build + artifact smoke only, no GitHub Release.
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Existing tag to build (rc.N-vX.Y.Z during the gate)'
+        required: true
+        type: string
+      publish:
+        description: 'Publish the GitHub Release (tag pushes: true, gate: false)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -26,7 +39,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  # tag push → the pushed tag; workflow_dispatch / workflow_call → the input.
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   build-python:
@@ -184,6 +198,9 @@ jobs:
     needs: [build-python, build-platform, build-installers]
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Tag pushes and manual dispatch publish as before; a workflow_call with
+    # publish=false (the release-gate artifact lane) skips this entirely.
+    if: github.event_name != 'workflow_call' || inputs.publish == true
     permissions:
       contents: write  # needed for gh release create + upload assets
     steps:
@@ -258,7 +275,9 @@ jobs:
 
   smoke-test:
     name: Smoke test wheel
-    needs: publish-github-release
+    # Fed directly by the build jobs so the release-gate artifact lane
+    # (workflow_call with publish=false) can run it without publishing.
+    needs: [build-python, build-platform, build-installers]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     strategy:
@@ -321,6 +340,8 @@ jobs:
   smoke-test-release:
     name: Smoke test from GitHub Release
     needs: publish-github-release
+    # Only meaningful after a real publish (tag push / dispatch with publish).
+    if: github.event_name != 'workflow_call' || inputs.publish == true
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

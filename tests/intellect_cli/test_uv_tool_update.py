@@ -109,22 +109,25 @@ class TestRecommendedUpdateCommandForUvTool:
             cmd = config.recommended_update_command_for_method("pip")
             assert cmd == "uv tool upgrade intellect-agent"
 
-    def test_uv_pip_install_keeps_legacy_recommendation(self):
-        """Existing behavior: uv is on PATH but Intellect is a regular pip install."""
+    def test_bare_pip_routes_to_intellect_update(self):
+        """RL-03: a bare pip/unknown install gets the universal updater, not a
+        PyPI command — the package is not published to PyPI, so those commands
+        could not work. (Regression note 2026-12-12: this deliberately changes
+        the pre-RL-03 expectation `uv pip install --upgrade`.)"""
         from intellect_cli import config
 
         with patch("shutil.which", return_value="/usr/local/bin/uv"), \
              patch.object(config, "is_uv_tool_install", return_value=False):
             cmd = config.recommended_update_command_for_method("pip")
-            assert cmd == "uv pip install --upgrade intellect-agent"
+            assert cmd == "intellect update"
 
-    def test_no_uv_falls_back_to_plain_pip(self):
+    def test_no_uv_routes_to_intellect_update(self):
         from intellect_cli import config
 
         with patch("shutil.which", return_value=None), \
              patch.object(config, "is_uv_tool_install", return_value=False):
             cmd = config.recommended_update_command_for_method("pip")
-            assert cmd == "pip install --upgrade intellect-agent"
+            assert cmd == "intellect update"
 
     def test_recommendation_does_not_spawn_subprocess(self):
         """Computing the recommendation string must be cheap — no ``uv tool list``
@@ -139,7 +142,7 @@ class TestRecommendedUpdateCommandForUvTool:
              patch("subprocess.run") as mock_run:
             cmd = config.recommended_update_command_for_method("pip")
             mock_run.assert_not_called()
-            assert cmd == "uv pip install --upgrade intellect-agent"
+            assert cmd == "intellect update"
 
 
 # ---------------------------------------------------------------------------
@@ -155,7 +158,8 @@ class TestCmdUpdatePipUsesUvTool:
 
         mock_run.return_value = subprocess.CompletedProcess(["uv"], 0, stdout="", stderr="")
         with patch("shutil.which", return_value="/usr/local/bin/uv"), \
-             patch("intellect_cli.config.is_uv_tool_install", return_value=True):
+             patch("intellect_cli.config.is_uv_tool_install", return_value=True), \
+             patch("intellect_cli.banner.check_via_pypi", return_value=1):
             _cmd_update_pip(SimpleNamespace())
 
         assert mock_run.call_args_list[0][0][0] == ["/usr/local/bin/uv", "tool", "upgrade", "intellect-agent"]
@@ -167,7 +171,8 @@ class TestCmdUpdatePipUsesUvTool:
 
         mock_run.return_value = subprocess.CompletedProcess(["uv"], 0, stdout="", stderr="")
         with patch("shutil.which", return_value="/usr/local/bin/uv"), \
-             patch("intellect_cli.config.is_uv_tool_install", return_value=False):
+             patch("intellect_cli.config.is_uv_tool_install", return_value=False), \
+             patch("intellect_cli.banner.check_via_pypi", return_value=1):
             _cmd_update_pip(SimpleNamespace())
 
         assert mock_run.call_args_list[0][0][0] == [
@@ -184,7 +189,8 @@ class TestCmdUpdatePipUsesUvTool:
 
         mock_run.return_value = subprocess.CompletedProcess(["pip"], 0, stdout="", stderr="")
         with patch("shutil.which", return_value=None), \
-             patch("intellect_cli.config.is_uv_tool_install", return_value=False):
+             patch("intellect_cli.config.is_uv_tool_install", return_value=False), \
+             patch("intellect_cli.banner.check_via_pypi", return_value=1):
             _cmd_update_pip(SimpleNamespace())
 
         cmd = mock_run.call_args_list[0][0][0]
@@ -196,7 +202,8 @@ class TestCmdUpdatePipUsesUvTool:
 
         mock_run.return_value = subprocess.CompletedProcess(["uv"], 1, stdout="", stderr="")
         with patch("shutil.which", return_value="/usr/local/bin/uv"), \
-             patch("intellect_cli.config.is_uv_tool_install", return_value=True):
+             patch("intellect_cli.config.is_uv_tool_install", return_value=True), \
+             patch("intellect_cli.banner.check_via_pypi", return_value=1):
             with pytest.raises(SystemExit) as exc_info:
                 _cmd_update_pip(SimpleNamespace())
         assert exc_info.value.code == 1
@@ -210,7 +217,8 @@ class TestCmdUpdatePipUsesUvTool:
         from intellect_cli.main import _cmd_update_pip
 
         with patch("shutil.which", return_value=None), \
-             patch("intellect_cli.config.is_uv_tool_install", return_value=True):
+             patch("intellect_cli.config.is_uv_tool_install", return_value=True), \
+             patch("intellect_cli.banner.check_via_pypi", return_value=1):
             with pytest.raises(SystemExit) as exc_info:
                 _cmd_update_pip(SimpleNamespace())
         assert exc_info.value.code == 1
@@ -243,7 +251,8 @@ class TestCmdUpdatePipInstallLayouts:
             return {"uv": "/usr/bin/uv", "pipx": "/usr/bin/pipx"}.get(name)
 
         with patch("shutil.which", side_effect=_which), \
-             patch("intellect_cli.config.is_uv_tool_install", return_value=False):
+             patch("intellect_cli.config.is_uv_tool_install", return_value=False), \
+             patch("intellect_cli.banner.check_via_pypi", return_value=1):
             hm._cmd_update_pip(SimpleNamespace())
 
         assert mock_run.call_args_list[0][0][0] == ["/usr/bin/pipx", "upgrade", "intellect-agent"]
@@ -265,7 +274,8 @@ class TestCmdUpdatePipInstallLayouts:
             return "/usr/bin/uv" if name == "uv" else None
 
         with patch("shutil.which", side_effect=_which), \
-             patch("intellect_cli.config.is_uv_tool_install", return_value=False):
+             patch("intellect_cli.config.is_uv_tool_install", return_value=False), \
+             patch("intellect_cli.banner.check_via_pypi", return_value=1):
             hm._cmd_update_pip(SimpleNamespace())
 
         # prefix != base_prefix, so this is treated as a venv -> overlay, no --system.
@@ -284,7 +294,8 @@ class TestCmdUpdatePipInstallLayouts:
         monkeypatch.setattr(hm.sys, "base_prefix", "/usr")
 
         with patch("shutil.which", return_value="/usr/bin/uv"), \
-             patch("intellect_cli.config.is_uv_tool_install", return_value=False):
+             patch("intellect_cli.config.is_uv_tool_install", return_value=False), \
+             patch("intellect_cli.banner.check_via_pypi", return_value=1):
             hm._cmd_update_pip(SimpleNamespace())
 
         assert mock_run.call_args_list[0][0][0] == [
@@ -302,7 +313,8 @@ class TestCmdUpdatePipInstallLayouts:
         monkeypatch.setattr(hm.sys, "base_prefix", "/usr")
 
         with patch("shutil.which", return_value="/usr/bin/uv"), \
-             patch("intellect_cli.config.is_uv_tool_install", return_value=False):
+             patch("intellect_cli.config.is_uv_tool_install", return_value=False), \
+             patch("intellect_cli.banner.check_via_pypi", return_value=1):
             hm._cmd_update_pip(SimpleNamespace())
 
         cmd = mock_run.call_args_list[0][0][0]

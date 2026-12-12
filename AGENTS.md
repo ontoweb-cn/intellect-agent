@@ -351,6 +351,58 @@ The registry handles schema collection, dispatch, availability checking, and err
 
 ---
 
+## Release Chain (SemVer)
+
+SemVer releases (v0.7.x) run through a claim-gated pipeline; CalVer releases
+(`scripts/release.py --publish`) are unchanged.
+
+```bash
+python scripts/release_semver.py plan  --bump patch   # preview all carriers
+python scripts/release_semver.py apply --bump patch   # rewrite all carriers
+#   (--to X.Y.Z targets an absolute version; rerunning apply with the same
+#    --to is a safe no-op. --bump advances one bump per run.)
+#   … review, commit as ONE release commit, push to main …
+python scripts/release_semver.py claim --commit <sha>  # rc.<N>-vX.Y.Z tag, github only
+#   … release-gate.yml runs: tests (6 shards) + nix build + artifacts/smoke …
+#   … on full green, CI promotes: final vX.Y.Z tag + stable branch …
+python scripts/release_semver.py mirror --tag vX.Y.Z   # push final tag to gitee (local)
+python scripts/release_semver.py status / abandon --tag rc.1-v0.7.5
+```
+
+Invariants:
+
+- **Version carriers** (`scripts/version_carriers.py`) are the single table
+  of every file that must carry the pyproject version (19 files). Lockfiles
+  are edited by name-anchored pattern, never regenerated wholesale.
+  `tests/scripts/test_version_carriers.py` fails on any carrier drifting
+  from pyproject, and its **discovery scan** fails when a file carries the
+  version string without being registered — adding a new version-bearing
+  file REQUIRES a carrier-table entry (or an explicit whitelist note).
+- **Gate failures are never waivable.** A rerun of a failed job is fine
+  (same commit must still be fully green); a real failure is fixed on main,
+  the claim abandoned, then re-claimed. `rc.*-v*` tags deliberately match no
+  release workflow trigger — only CI promotion creates `vX.Y.Z`.
+- **Claim freshness rule**: `ui-tui/package-lock.json` must not be newer
+  than `nix/tui.nix` at the claimed commit (stale npm-deps hash ⇒ rejected).
+  Machines without nix rely on the `nix-lockfile-fix.yml` bot before claiming.
+- **Updater surface freeze** (RL-03): `tests/fixtures/updater_surface.json`
+  freezes every lazy import reachable from the `intellect update` entry
+  points through their same-file call closure, across the support window
+  (all SemVer tags within 12 months, min 3). Renaming or
+  moving any frozen module/name REQUIRES a compat shim — see the lazy
+  `__getattr__` re-export of `DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT` in
+  `intellect_constants.py` for the pattern. `tests/ci/test_updater_surface.py`
+  enforces it; regenerate the fixture only when deliberately changing the
+  support window (`scripts/audit_updater_surface.py --write`). Static AST
+  audit cannot see dynamic imports (`importlib.import_module`) — grep for
+  them manually before renaming anything on the update path.
+- The pip update path refuses to run upgrade commands when PyPI cannot
+  resolve `intellect-agent` (it is not currently published); bare "pip"
+  install-method users get `intellect update` as the recommended command,
+  never a raw PyPI command.
+
+---
+
 ## Dependency Pinning Policy
 
 All dependencies must have upper bounds to limit supply-chain attack surface.

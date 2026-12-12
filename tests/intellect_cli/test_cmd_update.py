@@ -42,10 +42,11 @@ def mock_args():
 class TestCmdUpdatePip:
     """Regression tests for pip-install update flows."""
 
+    @patch("intellect_cli.banner.check_via_pypi", return_value=1)
     @patch("shutil.which", return_value="/usr/bin/uv")
     @patch("subprocess.run")
     def test_update_pip_exports_virtualenv_from_sys_prefix(
-        self, mock_run, _mock_which, mock_args, monkeypatch
+        self, mock_run, _mock_which, _mock_pypi, mock_args, monkeypatch
     ):
         from intellect_cli import main as hm
 
@@ -61,10 +62,11 @@ class TestCmdUpdatePip:
         assert first.args[0] == ["/usr/bin/uv", "pip", "install", "--upgrade", "intellect-agent"]
         assert first.kwargs["env"]["VIRTUAL_ENV"] == "/tmp/intellect-launcher-venv"
 
+    @patch("intellect_cli.banner.check_via_pypi", return_value=1)
     @patch("shutil.which", return_value="/usr/bin/uv")
     @patch("subprocess.run")
     def test_update_pip_does_not_export_virtualenv_for_system_python(
-        self, mock_run, _mock_which, mock_args, monkeypatch
+        self, mock_run, _mock_which, _mock_pypi, mock_args, monkeypatch
     ):
         from intellect_cli import main as hm
 

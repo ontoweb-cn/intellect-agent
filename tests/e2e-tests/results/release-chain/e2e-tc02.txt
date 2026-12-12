@@ -1,0 +1,68 @@
+=== TC-RLC-02 E2E on temp clone /tmp/e2e-release-chain-q7fJ/clone (2026-12-12T05:32:51Z)
+--- 1) plan --to 0.7.5 (dry)
+docs/architecture/rust-python-interaction.md     0.7.4 ×7                                 0.7.5
+
+dry run only — run `apply --bump` to rewrite (19 carriers across 19 files)
+dirty-after-plan: 3
+--- 2) apply --to 0.7.5
+  deploy/k8s/intellect-agent-lyf.yaml: 0.7.4 → 0.7.5 (×1)
+  docs/packaging/docker.md: 0.7.4 → 0.7.5 (×16)
+  docs/architecture/rust-python-interaction.md: 0.7.4 → 0.7.5 (×7)
+⚠ --skip-nix: nix hash refresh skipped; release-gate claim will reject this commit until nix/tui.nix is refreshed
+✓ done — review the diff and commit as the release bump commit
+--- 3) re-run apply --to 0.7.5 (idempotent)
+  all carriers already at 0.7.5 — nothing to do
+⚠ --skip-nix: nix hash refresh skipped; release-gate claim will reject this commit until nix/tui.nix is refreshed
+--- 4) --bump is relative (one bump per run)
+pyproject.toml                                   version = "0.7.5"                        0.7.6
+--- 5) commit bump; simulate lockfile-fix bot; verify claim freshness accepts the bot commit
+error: remote origin already exists.
+--- 6) claim --commit HEAD --yes
+✗ commit 7a2f8c77d84d is not reachable from github/main — push the bump commit to main first (git fetch github if the ref is stale)
+--- 7) status
+no open claims
+--- 8) abandon + re-claim
+✗ cannot resolve rc.1-v0.7.5 to a commit
+✗ commit 7a2f8c77d84d is not reachable from github/main — push the bump commit to main first (git fetch github if the ref is stale)
+no open claims
+--- 9) simulate promotion + mirror
+✗ origin/main does not contain 7a2f8c77d84d — push main to origin first (git push origin HEAD:main), then re-run mirror
+gitee has main? 1 (0 = not yet)
+error: src refspec main does not match any
+error: failed to push some refs to '/Users/simon/workspace/intellect-agent'
+gitee tag refs: 0
+github	/tmp/e2e-release-chain-q7fJ/github.git (fetch)
+github	/tmp/e2e-release-chain-q7fJ/github.git (push)
+error: src refspec main does not match any
+error: failed to push some refs to '/tmp/e2e-release-chain-q7fJ/github.git'
+--- 6) claim --commit HEAD --yes
+✗ commit 7a2f8c77d84d is not reachable from github/main — push the bump commit to main first (git fetch github if the ref is stale)
+--- 7) status
+no open claims
+--- 8) abandon + re-claim
+✗ cannot resolve rc.1-v0.7.5 to a commit
+✗ commit 7a2f8c77d84d is not reachable from github/main — push the bump commit to main first (git fetch github if the ref is stale)
+no open claims
+--- 9) mirror refuses while gitee main lacks the commit
+fatal: tag 'v0.7.5' already exists
+✗ cannot fetch main from origin
+--- 10) push gitee main, mirror succeeds
+error: src refspec main does not match any
+error: failed to push some refs to '/tmp/e2e-release-chain-q7fJ/gitee.git'
+gitee tag refs: 0
+HEAD=7a2f8c7 branch=feat/release-chain-batch1
+github bare main <- HEAD
+--- 6) claim --commit HEAD --yes
+✓ claimed rc.1-v0.7.5 at 7a2f8c77d84d (pushed to github)
+  monitor: release-gate.yml — promotion creates v0.7.5 on success
+--- 7) status
+no open claims
+--- 8) abandon + re-claim
+✓ abandoned rc.1-v0.7.5 (marked as abandoned-rc.1-v0.7.5); version 0.7.5 may be re-claimed
+  monitor: release-gate.yml — promotion creates v0.7.5 on success
+no open claims
+--- 9) mirror refuses while gitee main lacks the commit
+✗ cannot fetch main from origin
+--- 10) push gitee main, mirror succeeds
+✓ mirrored v0.7.5 → origin
+gitee tag refs: 1

@@ -1,6 +1,7 @@
 name: Tests
 
 on:
+  workflow_call:
   workflow_dispatch:
   schedule:
     # Weekly advisory full-suite coverage; the six shards remain the gate.

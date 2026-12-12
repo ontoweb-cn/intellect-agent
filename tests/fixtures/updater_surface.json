@@ -1,0 +1,1025 @@
+{
+  "rule": {
+    "window_months": 12,
+    "min_tags": 3,
+    "entry_functions": [
+      "cmd_update",
+      "_cmd_update_impl",
+      "_cmd_update_check",
+      "_cmd_update_pip",
+      "_update_via_zip"
+    ],
+    "call_graph": "transitive same-file closure (plain Name calls only)"
+  },
+  "tags": [
+    "v0.6.5",
+    "v0.6.6",
+    "v0.6.7",
+    "v0.6.8",
+    "v0.6.9",
+    "v0.7.0",
+    "v0.7.1",
+    "v0.7.2",
+    "v0.7.3"
+  ],
+  "entries": [
+    {
+      "module": "ctypes",
+      "name": null,
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "datetime",
+      "name": null,
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "importlib",
+      "name": null,
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_constants",
+      "name": null,
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "json",
+      "name": null,
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "platform",
+      "name": null,
+      "found_in": [
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "psutil",
+      "name": null,
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "py_compile",
+      "name": null,
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "signal",
+      "name": null,
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "stat",
+      "name": null,
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "sys",
+      "name": null,
+      "found_in": [
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "tempfile",
+      "name": null,
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "time",
+      "name": null,
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "tomllib",
+      "name": null,
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "urllib.request",
+      "name": null,
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "uuid",
+      "name": null,
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "zipfile",
+      "name": null,
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "agent",
+      "name": "curator",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "ctypes",
+      "name": "wintypes",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "datetime",
+      "name": "datetime",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "datetime",
+      "name": "timezone",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "gateway.status",
+      "name": "terminate_pid",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli",
+      "name": "__version__",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.backup",
+      "name": "create_pre_update_backup",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.backup",
+      "name": "create_quick_snapshot",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.backup",
+      "name": "restore_cron_jobs_if_emptied",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.banner",
+      "name": "check_via_pypi",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.config",
+      "name": "check_config_version",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.config",
+      "name": "detect_install_method",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.config",
+      "name": "format_docker_update_message",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.config",
+      "name": "get_intellect_home",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.config",
+      "name": "get_missing_config_fields",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.config",
+      "name": "get_missing_env_vars",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.config",
+      "name": "is_managed",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.config",
+      "name": "is_uv_tool_install",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.config",
+      "name": "load_config",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.config",
+      "name": "managed_error",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.config",
+      "name": "migrate_config",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.config",
+      "name": "recommended_update_command",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.gateway",
+      "name": "_ensure_user_systemd_env",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.gateway",
+      "name": "_find_legacy_intellect_units",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.gateway",
+      "name": "_get_service_pids",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.gateway",
+      "name": "_graceful_restart_via_sigusr1",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.gateway",
+      "name": "_wait_for_gateway_exit",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.gateway",
+      "name": "find_gateway_pids",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.gateway",
+      "name": "find_profile_gateway_processes",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.gateway",
+      "name": "get_launchd_label",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.gateway",
+      "name": "get_launchd_plist_path",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.gateway",
+      "name": "has_legacy_intellect_units",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.gateway",
+      "name": "is_macos",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.gateway",
+      "name": "launch_detached_profile_gateway_restart",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.gateway",
+      "name": "launchd_restart",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.gateway",
+      "name": "supports_systemd_services",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.profiles",
+      "name": "list_profiles",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.profiles",
+      "name": "seed_profile_skills",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.psutil_android",
+      "name": "PSUTIL_URL",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.psutil_android",
+      "name": "prepare_patched_psutil_sdist",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_cli.tools_config",
+      "name": "install_cua_driver",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_constants",
+      "name": "DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_constants",
+      "name": "display_intellect_home",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_constants",
+      "name": "get_default_intellect_root",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_constants",
+      "name": "get_intellect_home",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "intellect_constants",
+      "name": "iter_named_agent_homes",
+      "found_in": [
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "plugins.memory.honcho.cli",
+      "name": "sync_honcho_profiles_quiet",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "tools",
+      "name": "lazy_deps",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "tools.skills_sync",
+      "name": "sync_skills",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    },
+    {
+      "module": "urllib.request",
+      "name": "urlretrieve",
+      "found_in": [
+        "v0.6.5",
+        "v0.6.6",
+        "v0.6.7",
+        "v0.6.8",
+        "v0.6.9",
+        "v0.7.0",
+        "v0.7.1",
+        "v0.7.2",
+        "v0.7.3"
+      ]
+    }
+  ]
+}
