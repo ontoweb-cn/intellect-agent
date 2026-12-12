@@ -166,6 +166,12 @@ class KeylessProviderView(WebSearchProvider):
         self._inner = inner
 
     @property
+    def inner_name(self) -> str:
+        """The wrapped provider's bare name (WE-02) — rescue exclusion must
+        compare against this, not the '-keyless' view name."""
+        return self._inner.name
+
+    @property
     def name(self) -> str:
         return f"{self._inner.name}-keyless"
 
@@ -338,9 +344,17 @@ def get_keyless_provider(
 
     ``exclude`` names a provider whose keyless view must not be returned
     (the failing primary). None when keyless is disabled/unavailable.
+
+    WE-02: the failing primary may itself be a :class:`KeylessProviderView`
+    whose ``.name`` carries the ``-keyless`` suffix (tools/web_tools.py passes
+    ``exclude=provider.name`` verbatim). Normalise the exclusion to the inner
+    bare name so the vendor that just failed is always skipped.
     """
     if not _keyless_fallback_enabled():
         return None
+    exclude_inner = (
+        exclude[: -len("-keyless")] if exclude and exclude.endswith("-keyless") else exclude
+    )
     with _lock:
         snapshot = dict(_providers)
     order = list(_KEYLESS_ROUND_ROBIN)
@@ -348,7 +362,7 @@ def get_keyless_provider(
     _rr_cursor_rescue = (_rr_cursor_rescue + 1) % max(len(order), 1)
     ordered = order[_rr_cursor_rescue:] + order[:_rr_cursor_rescue]
     for legacy in ordered:
-        if legacy == exclude:
+        if legacy == exclude or legacy == exclude_inner:
             continue
         provider = snapshot.get(legacy)
         if provider is None:
