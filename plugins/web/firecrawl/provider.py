@@ -441,14 +441,18 @@ class FirecrawlWebSearchProvider(WebSearchProvider):
                 )
                 response.raise_for_status()
                 payload = (response.json() or {}).get("data") or {}
+                payload_meta = payload.get("metadata") or {}
                 markdown = payload.get("markdown") or ""
+                # WE-01: report the FINAL url (post-redirect) when the vendor
+                # provides it — the tool-layer policy/SSRF re-check reads it.
+                final_url = payload_meta.get("url") or payload_meta.get("sourceURL") or url
                 return {
-                    "url": url,
-                    "title": (payload.get("metadata") or {}).get("title", ""),
+                    "url": final_url,
+                    "title": payload_meta.get("title", ""),
                     "content": markdown,
                     "raw_content": markdown,
-                    "metadata": {"sourceURL": url,
-                                 "title": (payload.get("metadata") or {}).get("title", "")},
+                    "metadata": {"sourceURL": final_url,
+                                 "title": payload_meta.get("title", "")},
                 }
             except Exception as exc:
                 return {"url": url, "error": str(exc)}

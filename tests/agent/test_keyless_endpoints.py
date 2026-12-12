@@ -43,7 +43,6 @@ def test_firecrawl_search_keyless_no_auth_header(firecrawl_provider, tmp_path, m
         return _Resp()
 
     monkeypatch.setenv("FIRECRAWL_KEYLESS_API_URL", "https://fake.fc")
-    import httpx
 
     monkeypatch.setattr(httpx, "post", _fake_post)
 
@@ -74,7 +73,6 @@ async def test_firecrawl_extract_keyless_legacy_shape(firecrawl_provider, tmp_pa
             }}
 
     monkeypatch.setenv("FIRECRAWL_KEYLESS_API_URL", "https://fake.fc")
-    import httpx
 
     monkeypatch.setattr(httpx, "post",
                         lambda url, json=None, headers=None, timeout=None: _Resp())
@@ -91,7 +89,6 @@ async def test_firecrawl_extract_keyless_per_url_error(firecrawl_provider, tmp_p
         raise RuntimeError("refused")
 
     monkeypatch.setenv("FIRECRAWL_KEYLESS_API_URL", "https://fake.fc")
-    import httpx
 
     monkeypatch.setattr(httpx, "post", _boom)
 
@@ -169,6 +166,8 @@ def test_mcp_session_call_handshake_sequence(monkeypatch):
             'data: {"jsonrpc":"2.0","id":9,"result":{"content":'
             '[{"type":"text","text":"found it"}]}}\n'
         )
+        # WE-01 decode path reads .content (+ Content-Type charset)
+        content = text.encode("utf-8")
 
         def raise_for_status(self):
             return None
@@ -273,3 +272,136 @@ async def test_exa_extract_keyless(exa_provider, monkeypatch):
         exa_provider, ["https://example.com"])
     assert out[0]["content"] == "page body"
     assert captured["tool"] == "web_fetch_exa"
+
+
+# ── WE-01: transport robustness ─────────────────────────────────────────
+
+def test_unwrap_sse_keeps_u2028_inside_json_strings():
+    """str.splitlines() cuts at U+2028 — a legal character INSIDE a JSON
+    string — truncating the data: payload mid-line. The SSE split must
+    treat only CRLF/CR/LF as line terminators (raw U+2028, not the escape)."""
+    from agent.web_keyless_mcp import _extract_text, _unwrap_sse
+
+    text = "A\u2028B"  # escape in source -> RAW U+2028 at runtime
+    data_line = (
+        'data: {"result": {"content": [{"text": "' + text + '"}], '
+        '"isError": false}}'
+    )
+    body = f"event: message\r\n{data_line}\r\n\r\n"
+    assert chr(0x2028) in body  # the RAW character is in the bytes
+
+    result = _unwrap_sse(body)
+    assert result is not None, (
+        "U+2028 inside the JSON string must not break SSE parsing"
+    )
+    assert _extract_text(result.get("result") or {}) == text
+
+
+def test_unwrap_sse_bare_cr_frames():
+    """Bare CR (no LF) is a valid SSE frame terminator."""
+    from agent.web_keyless_mcp import _unwrap_sse
+
+    body = (
+        'data: {"id": 1}\r'
+        'data: {"result": {"content": [{"text": "ok"}]}}\r'
+    )
+    result = _unwrap_sse(body)
+    assert result is not None
+    assert (result.get("result") or {}).get("content")[0]["text"] == "ok"
+
+
+def test_post_json_decodes_declared_charset(monkeypatch):
+    """A Content-Type charset=gbk body must be decoded as GBK (utf-8 would
+    yield mojibake that fails JSON parsing or corrupts text)."""
+
+    import agent.web_keyless_mcp as wk
+
+    body = (
+        'data: {"result": {"content": [{"text": "中文结果"}]}}\n\n'
+    ).encode("gbk")
+
+    class _Resp:
+        status_code = 200
+
+        def raise_for_status(self):
+            return None
+
+        headers = {"content-type": "text/event-stream; charset=gbk",
+                   "mcp-session-id": ""}
+
+        content = body
+
+    captured = {}
+
+    def _fake_post(url, json=None, headers=None, timeout=None):
+        captured["url"] = url
+        return _Resp()
+
+    monkeypatch.setattr(httpx, "post", _fake_post)
+    _session, result = wk._post_json("https://mcp.example/", {"q": 1}, 5)
+    assert result is not None
+    assert wk._extract_text(result.get("result") or {}) == "中文结果"
+    _ = captured
+
+
+def test_mcp_call_no_text_content_message(monkeypatch):
+    """A parsed-but-empty envelope reports 'no text content', distinct from
+    the missing-payload error."""
+    from types import SimpleNamespace
+
+
+    from agent.web_keyless_mcp import mcp_call
+
+    class _Resp:
+        status_code = 200
+
+        def raise_for_status(self):
+            return None
+
+        headers = {"content-type": "application/json"}
+        content = b'{"result": {"content": []}, "isError": false}'
+
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: _Resp())
+    try:
+        mcp_call("https://mcp.example/", "search", {})
+    except RuntimeError as exc:
+        assert "no text content" in str(exc)
+        assert "no payload" not in str(exc)
+    else:  # pragma: no cover
+        raise AssertionError("expected a no-text-content RuntimeError")
+    _ = SimpleNamespace  # linter guard
+
+
+def test_firecrawl_extract_keyless_reports_final_url(firecrawl_provider, monkeypatch):
+    """WE-01: the keyless firecrawl scrape reports the vendor's final URL
+    (post-redirect) instead of hard-coding the request URL — the tool
+    layer's policy re-check reads it."""
+    import asyncio
+    from unittest.mock import patch
+
+    class _Resp:
+        status_code = 200
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "success": True,
+                "data": {
+                    "markdown": "# X",
+                    "metadata": {
+                        "url": "https://final.example/after-redirect",
+                        "title": "X",
+                    },
+                },
+            }
+
+    with patch("httpx.post", lambda *a, **k: _Resp()):
+        results = asyncio.run(
+            firecrawl_provider.extract_keyless(["https://orig.example/page"])
+        )
+
+    entry = results[0]
+    assert entry["url"] == "https://final.example/after-redirect"
+    assert entry["metadata"]["sourceURL"] == "https://final.example/after-redirect"

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
@@ -27,6 +28,11 @@ logger = logging.getLogger(__name__)
 
 _PROTOCOL_VERSION = "2024-11-05"
 _CLIENT_INFO = {"name": "intellect-keyless", "version": "0.1"}
+
+# SSE frames end ONLY at CRLF/CR/LF. str.splitlines() would additionally cut
+# at U+2028/U+2029/NEL/vertical-tab etc., which are legal INSIDE a JSON
+# string and would truncate a "data:" payload mid-line (WE-01).
+_SSE_LINE_SPLIT = re.compile(r"\r\n|\r|\n")
 
 
 def _headers(session_id: Optional[str] = None) -> Dict[str, str]:
@@ -51,7 +57,7 @@ def _unwrap_sse(text: str) -> Optional[Dict[str, Any]]:
         except ValueError:
             return None
     result: Optional[Dict[str, Any]] = None
-    for line in text.splitlines():
+    for line in _SSE_LINE_SPLIT.split(text):
         if line.startswith("data:"):
             raw = line[len("data:"):].strip()
             try:
@@ -59,6 +65,24 @@ def _unwrap_sse(text: str) -> Optional[Dict[str, Any]]:
             except ValueError:
                 continue
     return result
+
+
+def _decode_body(response: "httpx.Response") -> str:
+    """Decode the response body honoring a declared charset (WE-01).
+
+    ``response.text`` guesses (or defaults) without necessarily respecting
+    the Content-Type charset; keyless vendors have been observed declaring
+    non-UTF-8 charsets. Unknown charset names and undecodable bytes fall
+    back to UTF-8 with replacement so parsing always gets a string.
+    """
+    content_type = response.headers.get("content-type", "")
+    m = re.search(r"charset=([\w\-]+)", content_type, re.IGNORECASE)
+    if m:
+        try:
+            return response.content.decode(m.group(1))
+        except (LookupError, UnicodeDecodeError):
+            pass
+    return response.content.decode("utf-8", errors="replace")
 
 
 def _post_json(
@@ -79,7 +103,7 @@ def _post_json(
     )
     response.raise_for_status()
     session_id = response.headers.get("mcp-session-id") or session_id
-    return session_id, _unwrap_sse(response.text)
+    return session_id, _unwrap_sse(_decode_body(response))
 
 
 def _extract_text(result: Dict[str, Any]) -> str:
@@ -115,7 +139,14 @@ def mcp_call(
         raise RuntimeError(f"MCP call to {tool} returned no payload")
     if "error" in result:
         raise RuntimeError(f"MCP error: {result['error']}")
-    return _extract_text(result.get("result") or {})
+    text_out = _extract_text(result.get("result") or {})
+    if not text_out.strip():
+        # Distinguish a parsed-but-empty envelope from a missing one (WE-01).
+        raise RuntimeError(
+            f"MCP call to {tool} returned no text content "
+            "(result envelope had no text blocks)"
+        )
+    return text_out
 
 
 def mcp_session_call(
@@ -159,4 +190,10 @@ def mcp_session_call(
         raise RuntimeError(f"MCP call to {tool} returned no payload")
     if "error" in result:
         raise RuntimeError(f"MCP error: {result['error']}")
-    return _extract_text(result.get("result") or {})
+    text_out = _extract_text(result.get("result") or {})
+    if not text_out.strip():
+        raise RuntimeError(
+            f"MCP call to {tool} returned no text content "
+            "(result envelope had no text blocks)"
+        )
+    return text_out
