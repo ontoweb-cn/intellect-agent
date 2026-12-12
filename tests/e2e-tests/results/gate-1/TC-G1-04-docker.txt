@@ -1,2 +1,29 @@
 === release integrity after the draft flip:
 tag=v0.7.4 draft=false published=2026-12-12T14:12:59Z assets=40
+FINAL: completed failure
+build-amd64 | failure
+build-arm64 | failure
+merge | skipped
+rerun status: in_progress (attempt 2)
+FINAL: completed success
+tag 0.7.4 exists: None | pushed: None | images: 0
+  ('latest', '2026-05-30T10:52')
+  ('0.1.1-arm64', '2026-05-30T10:52')
+  ('0.1.1-amd64', '2026-05-30T10:52')
+  ('0.1.1', '2026-05-30T10:52')
+full rerun submitted (attempt 3) — merge job will evaluate on the release event
+FINAL: completed success
+build-amd64 | success
+build-arm64 | success
+merge | skipped
+Hub tag 0.7.4: None pushed None
+=== FINAL VERDICT (2026-12-12T14:39:42Z):
+docker publish CANNOT be completed: DOCKERHUB_USERNAME/DOCKERHUB_TOKEN secrets are
+NOT configured (attempt 2 log: '##[notice]Docker Hub credentials are not configured;
+image push steps will be skipped.'). Hub has only May tags (latest/0.1.1) — docker
+publishing has been silently skipping since ~May 2026 (non-blocking notice, run shows
+success). Requires maintainer to add the two secrets, then rerun 48984088578 fully.
+
+attempt ledger: 1=daocloud 502 (transient, mirror side); 2=success-but-no-push (secrets
+missing, merge skipped, digest empty); 3=full rerun, same probe result, merge skipped.
+GitHub Release v0.7.4 (40 assets) + gitee tag + stable are all DONE and unaffected.

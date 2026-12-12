@@ -16,7 +16,8 @@
 | 晋级（promote） | PASS：re-verification 通过 → 附注 v0.7.4@65fe145 推送 → stable 新建指向同提交，日志「✓ promoted」 | 同上 |
 | App token 触发假设 | **实测答案：不触发**。mint 成功、tag 落地，下游 gitee-release/docker-publish 均未启动；按 workflow 内置兜底手动 dispatch（门禁已全绿，属补触发非豁免） | `results/gate-1/TC-G1-04.txt` |
 | 发布流水线（dispatch） | GitHub Release v0.7.4 发布成功（40 资产）；release-smoke 暴露单次等待竞态（已修 377b550） | `results/gate-1/TC-G1-04-docker.txt` |
-| GITHUB_TOKEN 事件隔离（新发现） | CI 内创建的 Release 不触发 `release: types: [published]`；经用户凭据 draft↔publish 翻转补发事件，docker-publish（run 48984088578, event=release）触发成功 | 同上 |
+| GITHUB_TOKEN 事件隔离（新发现） | CI 内创建的 Release 不触发 `release: types: [published]`；经用户凭据 draft↔publish 翻转补发事件，docker-publish（run 48984088578, event=release）成功触发 | 同上 |
+| Docker 镜像（新发现 F-G1-09） | **无法完成**：DOCKERHUB_USERNAME/DOCKERHUB_TOKEN secrets 缺失，探针置 available=false，push/merge 全部 skip 且 run 显示 success——Hub 上只有 5 月的 latest/0.1.1，**docker 发布自 5 月起静默失效**。需配置 secrets 后全量 rerun（daocloud 502 为一次性瞬时故障，重跑即过） | `results/gate-1/TC-G1-04-docker.txt` 终局判定 |
 | mirror 到 gitee | PASS：gitee main=65fe145、v0.7.4 tag（fad7bff）落地 | `results/gate-1/TC-G1-05.txt` |
 
 **门-1 出口门全项满足**（§3.3）：认领/门禁/晋级真实走通；abandon→重认领有证据；最终 tag 指向 commit 的 nix build 通过（gate-nix lane 绿）；stable 指向同一 commit；另完成 gitee 镜像与 GitHub Release 发布。
@@ -46,10 +47,13 @@ TC-G1-01…TC-G1-05 全部 PASS（见 §1 表与 `results/gate-1/` 各文件）�
 4. **测试为 config.py 6 个 lint 存量**做的修复（e3a39bd）不在九步产物里另行回归：load_config_readonly 运行时行为验证 + 相邻套件通过。
 5. **agent_cache flake 的双绿双红**：attempt 2 绿 / 3、4 红 / 5 绿（TTL 裕量修复后）。main Tests 同提交绿，说明是负载时序 flake；已按确定性裕量修复，不再依赖运气。
 6. **gitee-release.yml 的 smoke-test-release** 在 dispatched run 里失败（单次等待竞态），修复后未再实际重跑该 job——下一次真实发版会验证；Release 资产完整性由 40 个资产的清单核对兜底。
+7. **Docker 镜像 :0.7.4 待发**：需先在 GitHub 配置 `DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN`，然后对 run 48984088578 做一次**全量 rerun**（注意 `gh run rerun --failed` 不会补跑被 skip 的 merge job）。attempt 1 的 daocloud 502 属镜像源瞬时故障，重跑即恢复。
+8. release-smoke 修复（377b550）后的重试循环未在真实发布里重放；下次发版验证。
 
 ## 5. 遗留建议（不阻塞）
 
 1. **发布链的下游触发重建**（RC-02 后继）：晋级 job 用 App token 创建 Release（GITHUB_TOKEN 事件不触发），或 promote 末尾显式 `gh workflow run` docker-publish——二选一，把「dispatch 补链」从人工步骤变成流程步骤。
+1b. **docker-publish 的凭据缺失必须硬失败**：release 事件下探针为 false 时应 `exit 1`（或至少 conclusion=neutral），而不是 ::notice:: 后显示 success——这个静默成功让 docker 发布自 5 月失效了 7 个月无人察觉（CI-02 抽脚本时一并处理）。
 2. **CI-02 抽脚本时**，把 docker-publish 的 TODO-011（tag 联动）一并处理：`push.tags: v*` 在新链路下永远不触发（tag 由 CI 创建），删除或改造。
 3. macos-15 队列慢：考虑为 gate 的 artifacts lane 标注 `timeout-minutes` 余量或并发策略（已 45m/45m，够用但慢）。
 4. models.dev 数据污染是供应链信号：后续可给 `get_provider` 的注册表数据加「第一方 provider 名单不经注册表改名」的通用防线（本次只钉了 xai）。
