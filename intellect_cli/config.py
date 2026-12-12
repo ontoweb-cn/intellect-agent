@@ -22,6 +22,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from types import MappingProxyType
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -4147,8 +4148,8 @@ def warn_deprecated_cwd_env_vars(config: Optional[Dict[str, Any]] = None) -> Non
         hint_path = os.environ.get("INTELLECT_HOME", "~/.intellect")
         lines.insert(0, "\033[33m⚠ Deprecated .env settings detected:\033[0m")
         lines.append(
-            f"  \033[2mMove to config.yaml instead:  "
-            f"terminal:\\n    cwd: /your/project/path\033[0m"
+            "  \033[2mMove to config.yaml instead:  "
+            "terminal:\\n    cwd: /your/project/path\033[0m"
         )
         lines.append(
             f"  \033[2mThen remove the old entries from {hint_path}/.env\033[0m"
@@ -4358,7 +4359,7 @@ def migrate_config(interactive: bool = True, quiet: bool = False) -> Dict[str, A
             config["stt"] = stt
             save_config(config)
             if not quiet:
-                print(f"  ✓ Migrated legacy stt.model to provider-specific config")
+                print("  ✓ Migrated legacy stt.model to provider-specific config")
 
     # ── Version 14 → 15: add explicit gateway interim-message gate ──
     if current_ver < 15:
@@ -5049,7 +5050,7 @@ def load_config() -> Dict[str, Any]:
     return _load_config_impl(want_deepcopy=True)
 
 
-def load_config_readonly() -> "MappingProxyType":
+def load_config_readonly() -> MappingProxyType:
     """Fast-path variant of ``load_config()`` for callers that ONLY READ.
 
     Returns a ``MappingProxyType`` wrapping the cached config — enforced
@@ -5060,7 +5061,6 @@ def load_config_readonly() -> "MappingProxyType":
     If you need to mutate or pass to ``save_config``, call ``load_config()``
     instead (which returns a deep-copied dict).
     """
-    from types import MappingProxyType
 
     raw = _load_config_impl(want_deepcopy=False)
     if isinstance(raw, dict):
@@ -5502,8 +5502,8 @@ def _check_non_ascii_credential(key: str, value: str) -> str:
         f"\n"
         + "\n".join(f"  {line}" for line in bad_chars[:5])
         + ("\n  ... and more" if len(bad_chars) > 5 else "")
-        + f"\n\n  The non-ASCII characters have been stripped automatically.\n"
-        f"  If authentication fails, re-copy the key from the provider's dashboard.\n",
+        + "\n\n  The non-ASCII characters have been stripped automatically.\n"
+        "  If authentication fails, re-copy the key from the provider's dashboard.\n",
         file=sys.stderr,
     )
     return sanitized
