@@ -1,0 +1,117 @@
+name: Release Gate
+
+# The rc claim gate (RL-02).  Pushing `rc.<N>-vX.Y.Z` (scripts/release_semver.py
+# claim) runs three lanes against the claimed commit:
+#   1. gate-tests     — the full six-shard Tests workflow, unchanged;
+#   2. gate-nix       — nix flake check + build (validates the TUI npm-deps
+#                       hash that release bumps invalidate);
+#   3. gate-artifacts — the Gitee-release build matrix + artifact smoke test,
+#                       WITHOUT publishing (publish=false).
+# Only when ALL lanes succeed does the promote job re-verify the claim
+# (scripts/release_semver.py verify-promotion) and create the final annotated
+# `vX.Y.Z` tag + move the `stable` branch — the ONLY path to a release tag.
+#
+# Gate failures are NOT waivable: rerunning a failed job is fine (it still
+# requires the same commit to be fully green), but a real failure must be
+# fixed on main, the claim abandoned, and a new claim made.
+
+on:
+  push:
+    tags:
+      - 'rc.*-v*'
+
+permissions:
+  contents: write   # promotion: push the final tag and the stable branch
+  actions: read     # artifact sharing inside the called workflows
+
+concurrency:
+  group: release-gate-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  gate-tests:
+    name: Gate / tests (6 shards)
+    uses: ./.github/workflows/tests.yml
+
+  gate-nix:
+    name: Gate / nix build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: ./.github/actions/nix-setup
+        with:
+          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - name: Check flake
+        run: nix flake check --print-build-logs
+      - name: Build package (validates nix/tui.nix npm-deps hash)
+        run: nix build --print-build-logs
+
+  gate-artifacts:
+    name: Gate / build artifacts + smoke
+    uses: ./.github/workflows/gitee-release.yml
+    with:
+      tag: ${{ github.ref_name }}
+      publish: false
+
+  promote:
+    name: Promote vX.Y.Z (final tag + stable)
+    needs: [gate-tests, gate-nix, gate-artifacts]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # A GitHub App token is required so the final tag push triggers the
+      # downstream release workflows (gitee-release.yml, docker-publish.yml);
+      # GITHUB_TOKEN pushes do not trigger them.
+      - name: Check whether App credentials are configured
+        id: app-check
+        run: echo "configured=${{ secrets.APP_ID != '' }}" >> "$GITHUB_OUTPUT"
+
+      - name: Generate GitHub App token
+        id: app-token
+        if: steps.app-check.outputs.configured == 'true'
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510  # v3.3.0
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          token: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Re-verify the claim (remote main ancestry, version, single claim)
+        env:
+          RC_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # Tag names are attacker-influenced input; parse strictly before use.
+          if ! echo "$RC_TAG" | grep -Eq '^rc\.[0-9]+-v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::malformed rc tag: $RC_TAG"; exit 1
+          fi
+          python3 scripts/release_semver.py verify-promotion --tag "$RC_TAG" --remote origin
+
+      - name: Create and push the final version tag, move stable
+        env:
+          RC_TAG: ${{ github.ref_name }}
+          APP_CONFIGURED: ${{ steps.app-check.outputs.configured }}
+        run: |
+          set -euo pipefail
+          if [ "$APP_CONFIGURED" != "true" ]; then
+            echo "::warning::APP_ID/APP_PRIVATE_KEY not configured — falling back to" \
+                 "GITHUB_TOKEN. The tag lands, but downstream release workflows" \
+                 "will NOT trigger; mirror/publish manually or configure the App."
+          fi
+          VERSION="${RC_TAG##*-v}"
+          SHA="$(git rev-parse "${RC_TAG}^{commit}")"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git tag -a "v${VERSION}" -m "Intellect Agent v${VERSION}
+
+          Promoted from ${RC_TAG} (release-gate.yml).
+          commit: ${SHA}
+          gates: tests (6 shards) + nix build + artifacts/smoke — all green." "${SHA}"
+          git push origin "refs/tags/v${VERSION}"
+          git push --force origin "${SHA}:refs/heads/stable"
+          echo "✓ promoted ${RC_TAG} → v${VERSION} at ${SHA} (stable updated)"

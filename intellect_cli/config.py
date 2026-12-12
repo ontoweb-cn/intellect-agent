@@ -404,10 +404,12 @@ def recommended_update_command_for_method(method: str) -> str:
     if method == "pip":
         if is_uv_tool_install():
             return "uv tool upgrade intellect-agent"
-        import shutil
-        if shutil.which("uv"):
-            return "uv pip install --upgrade intellect-agent"
-        return "pip install --upgrade intellect-agent"
+        # Bare "pip" covers every install we could not otherwise classify —
+        # including source installs that never touched PyPI, and the package
+        # itself is not currently published to PyPI. `intellect update` is the
+        # universal router: it self-diagnoses (git fast path, then the guarded
+        # PyPI path) instead of printing a command that cannot work.
+        return "intellect update"
     return "intellect update"
 
 

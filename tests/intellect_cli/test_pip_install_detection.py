@@ -31,12 +31,15 @@ def test_managed_install_takes_precedence(tmp_path):
 
 
 def test_recommended_update_command_pip():
-    """Pip installs recommend pip install --upgrade."""
+    """Bare pip installs get the universal updater (RL-03).
+
+    Regression note 2026-12-12: pre-RL-03 this expected a PyPI-targeted
+    `pip/uv pip install --upgrade` command. The package is not published to
+    PyPI and the bare-pip bucket includes non-PyPI installs, so the
+    recommendation now routes to `intellect update`, which self-diagnoses."""
     from intellect_cli.config import recommended_update_command_for_method
     cmd = recommended_update_command_for_method("pip")
-    assert "pip install" in cmd or "uv pip install" in cmd
-    assert "--upgrade" in cmd
-    assert "intellect-agent" in cmd
+    assert cmd == "intellect update"
 
 
 def test_stamp_file_takes_precedence(tmp_path):

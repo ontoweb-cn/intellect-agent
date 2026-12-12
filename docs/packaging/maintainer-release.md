@@ -8,14 +8,25 @@
 
 ## 1. 版本 bump
 
+> 2026-12-12 更正（RL-01）：SemVer 发版不再按下面的手改清单操作，改用
+> `python scripts/release_semver.py apply --bump patch|minor|major`（或
+> `--to X.Y.Z`）。载体登记在 `scripts/version_carriers.py`，一致性由
+> `tests/scripts/test_version_carriers.py` 把守（含发现式检查：新增任何
+> 带版本号的文件必须登记）。下表是历史手改清单的存档，**与实际载体集
+> 并不一致**——发版提交实际改 19 个文件，本表列了未随版变动的
+> `packaging/manifests/artifacts.yaml`、漏了 13 个文件。以载体表为准。
+
 | 文件 | 字段 |
 |------|------|
 | `pyproject.toml` | `[project].version` → Docker `:0.6.x` |
-| `intellect_cli/__init__.py` | `__version__` |
+| `intellect_cli/__init__.py` | `__version__`（运行时自动读 pyproject，无需手改） |
 | `acp_registry/agent.json` | `version` |
 | `rust-core/Cargo.toml` | Rust API 变更时 bump |
-| `packaging/manifests/artifacts.yaml` | `release.python_semver` |
+| `packaging/manifests/artifacts.yaml` | `release.python_semver`（不随 SemVer 发版变动） |
 | `packaging/docker/docker-compose.example.yml` | `image:` tag |
+
+SemVer 发布门（rc 认领 → 门禁 → 晋级）见 `AGENTS.md` 的
+「Release Chain (SemVer)」章节与 `scripts/release_semver.py`。
 
 ## 2. 本地构建
 

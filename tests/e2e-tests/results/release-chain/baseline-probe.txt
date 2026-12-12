@@ -1,0 +1,78 @@
+
+=== P1 version carriers on current tree =========================
+pyproject version: 0.7.4
+carriers containing 0.7.4: 19/19
+files containing '0.7.4' OUTSIDE the carrier list above: 3
+  + intellect_agent.egg-info/PKG-INFO
+  + docs/plans/2026-12-12-hermes-v0.20.6-v1.0.2-change-review.md
+  + webui/quartz/_quartz/package-lock.json
+=> no gate exists: nothing fails if a carrier drifts from pyproject (D-RLC-01)
+
+=== P2 updater surface at latest SemVer tag =====================
+v0.7.3: 43 (module:name) lazy imports across 5 entry functions
+=> no frozen surface file / no guard test exists (D-RLC-06)
+
+=== P3 rc tag vs release trigger patterns =======================
+'rc.1-v0.7.5': no match
+'v0.7.5': MATCHES ['gitee-release.yml:v[0-9]*.*', 'docker-publish.yml:v*']
+
+=== P4 _cmd_update_pip when PyPI unreachable (mocked) ===========
+→ Current version: 0.7.4
+→ Checking PyPI for updates...
+→ Running: /usr/bin/uv pip install --upgrade intellect-agent
+✗ Update failed
+sys.exit(1)
+subprocess.run calls despite check_via_pypi()->None: 1
+  ran: /usr/bin/uv pip install --upgrade intellect-agent
+=> upgrade executed against a package that is not on PyPI (D-RLC-07)
+
+=== P5 recommended command for bare pip install =================
+pip (no uv):  uv pip install --upgrade intellect-agent
+pip (uv on PATH): uv pip install --upgrade intellect-agent
+=> PyPI-targeted commands for an install source we cannot verify (D-RLC-08)
+
+probe done
+
+================ AFTER-FIX PROBE (2026-12-12T05:30:26Z, branch feat/release-chain-batch1) ================
+
+=== P1 version carriers on current tree =========================
+pyproject version: 0.7.4
+carriers containing 0.7.4: 19/19
+files containing '0.7.4' OUTSIDE the carrier list above: 7
+  + intellect_agent.egg-info/PKG-INFO
+  + scripts/version_carriers.py
+  + tests/scripts/conftest.py
+  + tests/scripts/test_version_carriers.py
+  + tests/scripts/test_release_gate.py
+  + docs/plans/2026-12-12-hermes-v0.20.6-v1.0.2-change-review.md
+  + webui/quartz/_quartz/package-lock.json
+=> no gate exists: nothing fails if a carrier drifts from pyproject (D-RLC-01)
+
+=== P2 updater surface at latest SemVer tag =====================
+v0.7.3: 43 (module:name) lazy imports across 5 entry functions
+=> no frozen surface file / no guard test exists (D-RLC-06)
+
+=== P3 rc tag vs release trigger patterns =======================
+'rc.1-v0.7.5': no match
+'v0.7.5': MATCHES ['gitee-release.yml:v[0-9]*.*', 'docker-publish.yml:v*']
+
+=== P4 _cmd_update_pip when PyPI unreachable (mocked) ===========
+→ Current version: 0.7.4
+→ Checking PyPI for updates...
+✗ Could not determine the latest published version on PyPI.
+  Either the network is unavailable or the intellect-agent
+  package is not published to PyPI, which means this install
+  probably did not come from there and must not be upgraded
+  through it.
+  If this is a source/git checkout, run `intellect update` from
+  the checkout directory instead.
+sys.exit(1)
+subprocess.run calls despite check_via_pypi()->None: 0
+=> upgrade executed against a package that is not on PyPI (D-RLC-07)
+
+=== P5 recommended command for bare pip install =================
+pip (no uv):  intellect update
+pip (uv on PATH): intellect update
+=> PyPI-targeted commands for an install source we cannot verify (D-RLC-08)
+
+probe done
