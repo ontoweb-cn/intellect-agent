@@ -92,7 +92,7 @@ jobs:
           - runner: ubuntu-24.04-arm
             platform: linux
             arch: aarch64
-          - runner: macos-14
+          - runner: macos-15
             platform: darwin
             arch: universal2
           - runner: windows-latest
@@ -162,7 +162,7 @@ jobs:
           - runner: ubuntu-24.04-arm
             platform: linux
             arch: aarch64
-          - runner: macos-14
+          - runner: macos-15
             platform: darwin
             arch: universal2
           - runner: windows-latest
@@ -286,7 +286,7 @@ jobs:
         include:
           - runner: ubuntu-22.04
             platform: linux
-          - runner: macos-14
+          - runner: macos-15
             platform: darwin
           - runner: windows-latest
             platform: windows
