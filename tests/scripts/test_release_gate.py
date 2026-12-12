@@ -346,7 +346,7 @@ def test_release_gate_workflow_wiring():
     # three gate lanes, one promotion job
     assert jobs["gate-tests"]["uses"] == "./.github/workflows/tests.yml"
     assert jobs["gate-artifacts"]["uses"] == "./.github/workflows/gitee-release.yml"
-    assert jobs["gate-artifacts"]["with"]["publish"] is False
+    assert jobs["gate-artifacts"]["with"]["publish"] == "false"
     # promote only after ALL lanes (a skipped lane therefore skips promotion)
     assert set(jobs["promote"]["needs"]) == {"gate-tests", "gate-nix", "gate-artifacts"}
     assert "if" not in jobs["promote"]  # default success() semantics
@@ -372,14 +372,19 @@ def test_gitee_release_workflow_is_reusable_and_publish_gated():
     wf = _load_workflow("gitee-release.yml")
     call = _on(wf)["workflow_call"]
     assert call["inputs"]["tag"]["required"] is True
-    assert call["inputs"]["publish"]["default"] is False
+    assert call["inputs"]["publish"]["type"] == "string"
+    assert call["inputs"]["publish"]["default"] == "false"
     # existing tag-push behaviour unchanged
     assert _on(wf)["push"]["tags"] == ["v20*", "v[0-9]*.*"]
     jobs = wf["jobs"]
+    # Strict string gate: event_name tests are unreliable inside a called
+    # workflow's job-level `if` (it sees the CALLER's event), which is
+    # exactly how the rc.4 drill attempt published an intermediate release.
     pub_if = jobs["publish-github-release"].get("if", "")
-    assert "workflow_call" in pub_if and "publish == true" in pub_if
+    assert "inputs.publish != 'false'" in pub_if
+    assert "workflow_call" not in pub_if and "event_name" not in pub_if
     # release-download smoke only runs when the release was published
-    assert "workflow_call" in jobs["smoke-test-release"].get("if", "")
+    assert "inputs.publish != 'false'" in jobs["smoke-test-release"].get("if", "")
     # artifact smoke runs for every event (gate lane), fed by the build jobs
     assert jobs["smoke-test"]["needs"] == [
         "build-python",

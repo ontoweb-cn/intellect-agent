@@ -24,11 +24,16 @@ on:
         description: 'Existing tag to build (rc.N-vX.Y.Z during the gate)'
         required: true
         type: string
+      # String, not boolean: a called workflow's job-level `if` sees the
+      # CALLER's github.event_name ('push'), so no event_name test can
+      # distinguish the gate from a real tag push. Strict string compare on
+      # the input is unambiguous: unset (push/dispatch) → publish;
+      # 'false' (release-gate artifact lane) → build+smoke only.
       publish:
-        description: 'Publish the GitHub Release (tag pushes: true, gate: false)'
+        description: 'Publish the GitHub Release ("true"/"false"; unset on push/dispatch publishes)'
         required: false
-        type: boolean
-        default: false
+        type: string
+        default: 'false'
 
 permissions:
   contents: read
@@ -198,9 +203,9 @@ jobs:
     needs: [build-python, build-platform, build-installers]
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # Tag pushes and manual dispatch publish as before; a workflow_call with
-    # publish=false (the release-gate artifact lane) skips this entirely.
-    if: github.event_name != 'workflow_call' || inputs.publish == true
+    # Publish everywhere EXCEPT the gate's artifact lane: strict string
+    # compare — see the input comment for why event_name cannot be used.
+    if: inputs.publish != 'false'
     permissions:
       contents: write  # needed for gh release create + upload assets
     steps:
@@ -340,8 +345,8 @@ jobs:
   smoke-test-release:
     name: Smoke test from GitHub Release
     needs: publish-github-release
-    # Only meaningful after a real publish (tag push / dispatch with publish).
-    if: github.event_name != 'workflow_call' || inputs.publish == true
+    # Only meaningful after a real publish — same strict-string gate.
+    if: inputs.publish != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

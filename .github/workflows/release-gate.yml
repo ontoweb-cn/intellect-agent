@@ -59,7 +59,7 @@ jobs:
     uses: ./.github/workflows/gitee-release.yml
     with:
       tag: ${{ github.ref_name }}
-      publish: false
+      publish: 'false'
 
   promote:
     name: Promote vX.Y.Z (final tag + stable)
