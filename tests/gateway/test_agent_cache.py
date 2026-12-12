@@ -679,13 +679,17 @@ class TestAgentCacheBoundedGrowth:
         """_sweep_idle_cached_agents removes agents idle past the TTL."""
         from gateway import run as gw_run
 
-        monkeypatch.setattr(gw_run, "_AGENT_CACHE_IDLE_TTL_SECS", 0.05)
+        # Wide margins on real wall-clock: the gate's CI shards run under
+        # heavy parallel load, and a 0.05s TTL let the "fresh" agent age past
+        # the TTL between insertion and the sweep (drill rc.4/rc.5 flakes).
+        # TTL 2s vs fresh age ~0s and stale age 60s is deterministic.
+        monkeypatch.setattr(gw_run, "_AGENT_CACHE_IDLE_TTL_SECS", 2.0)
         runner = self._bounded_runner()
         runner._cleanup_agent_resources = MagicMock()
 
         import time as _t
         fresh = self._fake_agent(last_activity=_t.time())
-        stale = self._fake_agent(last_activity=_t.time() - 10.0)
+        stale = self._fake_agent(last_activity=_t.time() - 60.0)
         runner._agent_cache["fresh"] = (fresh, "s1")
         runner._agent_cache["stale"] = (stale, "s2")
 
