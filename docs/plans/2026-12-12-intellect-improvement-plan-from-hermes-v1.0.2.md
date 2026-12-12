@@ -182,7 +182,7 @@
   5. rc tag 不匹配三个发布 workflow 的任何触发模式，不会误发产物。
 - **验收**：`tests/scripts/test_release_gate.py` 断言 N 递进、存在未决 rc 时第二次认领被拒、abandon 后可重新认领、`ui-tui/package-lock.json` 比 `nix/tui.nix` 新的 commit 被拒，并用 `fnmatch` 断言 `rc.1-v0.7.5` 不匹配三个 workflow 文件的 tag 模式。晋级判定单独有测试：三个门禁 job 里任何一个失败或被跳过，晋级都不发生；复核的三件事有任何一件不成立，晋级也不发生。`mirror` 在 gitee 的 main 不含目标 commit 时拒绝执行，含时才推送，git 操作全部 mock。
 - **风险与未决细节**：
-  - 用 `GITHUB_TOKEN` 推出的 tag 不会触发其他 workflow。晋级 job 需要改用 GitHub App token。仓库已有这套凭据，`nix-lockfile-fix.yml` 的 auto-fix-main 就用它直推 main。App token 推 tag 能否触发下游 workflow，需实施时验证。
+  - ~~App token 推 tag 能否触发下游 workflow，需实施时验证~~（门-1 演练实测，2026-12-12）：**不能触发**。晋级 job 的 App token mint 成功、tag 与 stable 落地，但 `on.push.tags` 类下游（gitee-release、docker-publish）都没有启动；workflow 内置的手动 dispatch 是当前兜底。另一个链路缺口同场实测发现：CI 内以 `GITHUB_TOKEN` 创建的 GitHub Release 不触发 `release` 事件，docker 镜像需经用户凭据的发布事件补齐。后继改进（App token 创建 Release / 显式 dispatch / CI-02 时代的依赖上界式触发面收敛）见报告遗留建议。
   - 门禁的组成已定，见裁决。背景：测试、nix、产物构建三项目前可以做到全绿。扫描类 workflow 不纳入，因为它们的成功只说明扫描跑完了，不代表没有告警；`CodeQL` 在推送密集时会因 GitHub API 限流而失败（§九 X-4），而发版当天正是 workflow 最密集的时候。
   - gitee 的镜像由本地的 `mirror` 子命令完成，gitee 的凭据只留在本机。gitee 的 main 经常落后于 GitHub，nix bot 直推之后要靠 fetch、rebase 和 force-with-lease 收敛，这条现有流程不变。
   - 每个版本多构建一次产物，发布耗时变长。
@@ -629,7 +629,7 @@
 
 第一轮评审和第二轮核对各关闭了一批未核实项，结论记在 §九。仍未核实的如下。
 
-- GitHub App token 推 tag 能否触发下游 workflow（RL-02 的关键假设）。
+- ~~GitHub App token 推 tag 能否触发下游 workflow（RL-02 的关键假设）~~。**已由门-1 演练实测回答（2026-12-12）**：不能。晋级 job 用组织级 App token（mint 成功）推送 v0.7.4 tag + stable 后，gitee-release.yml 与 docker-publish.yml 均未触发；兜底手动 dispatch 完成了发布。连带发现：CI 里用 `GITHUB_TOKEN` 创建的 GitHub Release 同样不触发 `release: types: [published]` 事件（v0.7.4 的 docker 镜像最终经用户凭据重发布事件补齐）。RL-02 的后继改进（晋级 job 用 App token 创建 Release 或显式 dispatch 下游）登记为遗留建议。
 - 各 provider 的 extract 结果是否都带得出最终 URL。Parallel、Exa、Keenable 的返回结构没有逐个读，Firecrawl 的 keyless 端点是否返回 `metadata.url` 也没有抓过真实响应。WE-01 第 2 步依赖这一点。
 - WE-02 尚未用测试复现，目前只有读代码的结论。
 - intellect 流式文本累积的准确属性名（AR-03「已有文本不进梯子」守卫的锚点）。

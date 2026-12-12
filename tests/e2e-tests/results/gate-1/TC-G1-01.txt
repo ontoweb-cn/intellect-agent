@@ -1,0 +1,4 @@
+=== TC-G1-01 merge evidence (2026-12-12T08:41:51Z)
+merge: e972faf = dc0370c + {9ecd635,7d1f5f4,84ce989,e3a39bd} + drill artifacts (no-ff)
+github/main: e972faf | origin/main: e972faf
+drill artifacts committed on main: e972faf

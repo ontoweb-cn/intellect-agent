@@ -1,0 +1,2 @@
+=== TC-G1-02 cancelled-run evidence:
+rc.1 gate run: completed cancelled

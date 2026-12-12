@@ -1,0 +1,12 @@
+=== v0.7.4 + stable on github:
+tag type: tag | tag -> commit: 65fe145 | stable: 65fe145 | 65fe145 = 65fe145
+Promote vX.Y.Z (final tag + stable)	Create and push the final version tag, move stable	2026-12-12T13:49:23.5770839Z To https://github.com/ontoweb-cn/intellect-agent
+Promote vX.Y.Z (final tag + stable)	Create and push the final version tag, move stable	2026-12-12T13:49:24.9896464Z  * [new tag]         v0.7.4 -> v0.7.4
+Promote vX.Y.Z (final tag + stable)	Create and push the final version tag, move stable	2026-12-12T13:49:24.9896853Z remote: 
+Promote vX.Y.Z (final tag + stable)	Create and push the final version tag, move stable	2026-12-12T13:49:24.9897212Z remote: Create a pull request for 'stable' on GitHub by visiting:        
+Promote vX.Y.Z (final tag + stable)	Create and push the final version tag, move stable	2026-12-12T13:49:24.9897988Z remote:      https://github.com/ontoweb-cn/intellect-agent/pull/new/stable        
+Promote vX.Y.Z (final tag + stable)	Create and push the final version tag, move stable	2026-12-12T13:49:24.9898461Z remote: 
+Promote vX.Y.Z (final tag + stable)	Create and push the final version tag, move stable	2026-12-12T13:49:24.9903556Z To https://github.com/ontoweb-cn/intellect-agent
+Promote vX.Y.Z (final tag + stable)	Create and push the final version tag, move stable	2026-12-12T13:49:24.9903923Z  * [new branch]      65fe14520933dbe46060deca326116852b5340ef -> stable
+Promote vX.Y.Z (final tag + stable)	Create and push the final version tag, move stable	2026-12-12T13:49:24.9946157Z ✓ promoted rc.6-v0.7.4 → v0.7.4 at 65fe14520933dbe46060deca326116852b5340ef (stable updated)
+Promote vX.Y.Z (final tag + stable)	Complete job	﻿2026-12-12T13:49:25.2207157Z Cleaning up orphan processes

@@ -1,0 +1,2 @@
+=== release integrity after the draft flip:
+tag=v0.7.4 draft=false published=2026-12-12T14:12:59Z assets=40

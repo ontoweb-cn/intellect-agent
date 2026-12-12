@@ -1,0 +1,8 @@
+=== TC-G1-05: mirror v0.7.4 → gitee (2026-12-12T13:55:05Z)
+gitee main synced to 8eae5ac→? head=65fe145
+✓ mirrored v0.7.4 → origin
+--- gitee tag verify:
+--- mirror from the main checkout (origin=gitee native):
+✓ mirrored v0.7.4 → origin
+65fe14520933dbe46060deca326116852b5340ef	refs/heads/main
+fad7bff42723e518943c3241dfde578664c21d99	refs/tags/v0.7.4

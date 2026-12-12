@@ -1,0 +1,39 @@
+=== TC-G1-02 step1: claim rc.1 from the clean clone
+usage: release_semver.py [-h] [--repo REPO]
+                         {plan,apply,claim,status,abandon,mirror,verify-promotion}
+                         ...
+release_semver.py: error: unrecognized arguments: --repo /tmp/gate1-jO7j/clone
+✓ claimed rc.1-v0.7.4 at e972faf70b4b (pushed to github)
+  monitor: release-gate.yml — promotion creates v0.7.4 on success
+gate run for rc.1: 48953674335
+--- abandon rc.1:
+✓ abandoned rc.1-v0.7.4 (marked as abandoned-rc.1-v0.7.4); version 0.7.4 may be re-claimed
+--- cancel the orphaned gate run 48953674335:
+✓ Request to cancel workflow 48953674335 submitted.
+--- re-claim (expect rc.2):
+✓ claimed rc.2-v0.7.4 at e972faf70b4b (pushed to github)
+  monitor: release-gate.yml — promotion creates v0.7.4 on success
+1 open claim(s):
+  rc.2-v0.7.4  @ e972faf70b4b  (v0.7.4)
+--- abandon rc.2 (its gate already concluded):
+✓ abandoned rc.2-v0.7.4 (marked as abandoned-rc.2-v0.7.4); version 0.7.4 may be re-claimed
+--- re-claim rc.3 on the fixed main:
+✗ commit ad0b7c5d6ec9 is not reachable from github/main — push the bump commit to main first (git fetch github if the ref is stale)
+--- re-claim rc.3:
+✓ claimed rc.3-v0.7.4 at ad0b7c5d6ec9 (pushed to github)
+  monitor: release-gate.yml — promotion creates v0.7.4 on success
+--- abandon rc.3 (darwin lane cancelled):
+✓ abandoned rc.3-v0.7.4 (marked as abandoned-rc.3-v0.7.4); version 0.7.4 may be re-claimed
+--- re-claim rc.4 on 7fe8c55:
+✓ claimed rc.4-v0.7.4 at 7fe8c552b0e5 (pushed to github)
+  monitor: release-gate.yml — promotion creates v0.7.4 on success
+--- abandon rc.4:
+✓ abandoned rc.4-v0.7.4 (marked as abandoned-rc.4-v0.7.4); version 0.7.4 may be re-claimed
+--- re-claim rc.5:
+✓ claimed rc.5-v0.7.4 at 8eae5acdff0c (pushed to github)
+  monitor: release-gate.yml — promotion creates v0.7.4 on success
+--- abandon rc.5:
+✓ abandoned rc.5-v0.7.4 (marked as abandoned-rc.5-v0.7.4); version 0.7.4 may be re-claimed
+--- re-claim rc.6:
+✓ claimed rc.6-v0.7.4 at 65fe14520933 (pushed to github)
+  monitor: release-gate.yml — promotion creates v0.7.4 on success
