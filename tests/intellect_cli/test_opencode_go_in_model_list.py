@@ -31,7 +31,12 @@ _OPENCODE_GO_REQUIRED = {
 @patch.dict(os.environ, {"OPENCODE_GO_API_KEY": "test-key"}, clear=False)
 def test_opencode_go_appears_when_api_key_set():
     """opencode-go should appear in list_authenticated_providers when OPENCODE_GO_API_KEY is set."""
-    providers = list_authenticated_providers(current_provider="openrouter", max_models=50)
+        # max_models must exceed the curated list: the floor assertion below is
+    # about presence, not cap semantics, and a 50-model cap drops curated
+    # floor entries (e.g. kimi-k2.7-code) under the offline ordering — the
+    # models.dev merge re-orders when reachable, which is what made this
+    # pass on a networked runner and fail in the release gate.
+    providers = list_authenticated_providers(current_provider="openrouter", max_models=200)
 
     # Find opencode-go in results
     opencode_go = next((p for p in providers if p["slug"] == "opencode-go"), None)

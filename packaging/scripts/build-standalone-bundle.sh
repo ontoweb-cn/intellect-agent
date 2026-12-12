@@ -214,7 +214,14 @@ if [[ "$SKIP_NODE" -eq 0 ]]; then
         curl -sSL "$NODE_URL" -o "$NODE_ARCHIVE"
 
         if [[ "$PLATFORM" == "windows" ]]; then
-            unzip -q "$NODE_ARCHIVE" -d "$NODE_TMP"
+            # GitHub's windows-2022 image dropped `unzip`; python (guaranteed
+            # present via setup-python) extracts zips everywhere. Gate on the
+            # full archive: node-v* must appear, else the bundle is broken.
+            if ! (unzip -q "$NODE_ARCHIVE" -d "$NODE_TMP" 2>/dev/null \
+                  || python -m zipfile -e "$NODE_ARCHIVE" "$NODE_TMP/"); then
+                echo "ERROR: could not extract $NODE_ARCHIVE (no unzip, no python zipfile)" >&2
+                exit 1
+            fi
             NODE_SRC="$(ls -d "$NODE_TMP"/node-v* 2>/dev/null | head -1)"
             cp -f "$NODE_SRC/node.exe" "$NODE_BUNDLE/bin/"
             cp -f "$NODE_SRC/npm.cmd" "$NODE_BUNDLE/bin/" 2>/dev/null || true

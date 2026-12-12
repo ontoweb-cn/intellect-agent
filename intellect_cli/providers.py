@@ -424,7 +424,11 @@ ALIASES: Dict[str, str] = {
 # Built dynamically from models.dev + overlays.  Fallback for providers
 # not in the catalog.
 
+# First-party labels must never come from the third-party registry:
+# models.dev's xai entry has served spam names ('SpaceXSI'), and
+# get_label() consults the registry before any curated fallback.
 _LABEL_OVERRIDES: Dict[str, str] = {
+    "xai": "xAI",
     "ontoweb": "ONTOWEB Portal",
     "openai-codex": "OpenAI Codex",
     "copilot-acp": "GitHub Copilot ACP",
