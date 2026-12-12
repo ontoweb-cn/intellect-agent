@@ -9052,8 +9052,7 @@ def _cmd_update_pip(args):
     # package on PyPI. When PyPI cannot tell us the latest published version
     # (package not published, or network failure), running them anyway just
     # fails noisily — or worse, upgrades some other copy. Gate here instead.
-    pypi_state = check_via_pypi()
-    if pypi_state is None:
+    if check_via_pypi() is None:
         print("✗ Could not determine the latest published version on PyPI.")
         print("  Either the network is unavailable or the intellect-agent")
         print("  package is not published to PyPI, which means this install")

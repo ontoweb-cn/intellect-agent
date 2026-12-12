@@ -1,0 +1,13 @@
+=== review-fix E2E smoke (2026-12-12T05:48:46Z)
+✓ done — review the diff and commit as the release bump commit
+-- claim:
+✓ claimed rc.1-v0.7.5 at 849d95b1429a (pushed to github)
+-- abandon (clean):
+✓ abandoned rc.1-v0.7.5 (marked as abandoned-rc.1-v0.7.5); version 0.7.5 may be re-claimed
+-- re-claim:
+✓ claimed rc.2-v0.7.5 at 849d95b1429a (pushed to github)
+-- abandon a PROMOTED claim is refused:
+✗ rc.2-v0.7.5 was already promoted to v0.7.5 (same commit) — abandon is only for failed claims
+-- mirror clobber is named as such:
+Updated tag 'v0.7.5' (was 1304ece)
+✗ local v0.7.5 differs from github's (fetch refused to clobber it) — inspect both with `git show v0.7.5` and delete or rename the local one first

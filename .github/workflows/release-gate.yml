@@ -9,7 +9,10 @@ name: Release Gate
 #                       WITHOUT publishing (publish=false).
 # Only when ALL lanes succeed does the promote job re-verify the claim
 # (scripts/release_semver.py verify-promotion) and create the final annotated
-# `vX.Y.Z` tag + move the `stable` branch — the ONLY path to a release tag.
+# `vX.Y.Z` tag + move the `stable` branch — the only sanctioned path to a
+# release tag (a manual `git push` of a vX.Y.Z tag is still technically
+# possible and deliberately bypasses nothing; the gate is policy, not a
+# technical barrier — see the plan's §6.2 note on optional tag rules).
 #
 # Gate failures are NOT waivable: rerunning a failed job is fine (it still
 # requires the same commit to be fully green), but a real failure must be
@@ -39,6 +42,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        # This job builds third-party (flake.lock-pinned) code — keep the
+        # checkout credential off the runner, matching upload_to_pypi.yml.
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/nix-setup
         with:
           cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
@@ -59,6 +66,10 @@ jobs:
     needs: [gate-tests, gate-nix, gate-artifacts]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # Accepted race (single maintainer): between verify-promotion's tag
+    # fetch and the pushes below, a concurrent second claim could appear.
+    # Worst case is a loud failure — a second promotion collides with the
+    # already-existing vX.Y.Z tag — never a wrong release.
     steps:
       # A GitHub App token is required so the final tag push triggers the
       # downstream release workflows (gitee-release.yml, docker-publish.yml);
@@ -107,11 +118,10 @@ jobs:
           SHA="$(git rev-parse "${RC_TAG}^{commit}")"
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git tag -a "v${VERSION}" -m "Intellect Agent v${VERSION}
-
-          Promoted from ${RC_TAG} (release-gate.yml).
-          commit: ${SHA}
-          gates: tests (6 shards) + nix build + artifacts/smoke — all green." "${SHA}"
+          git tag -a "v${VERSION}" -m "Intellect Agent v${VERSION}" \
+            -m "Promoted from ${RC_TAG} (release-gate.yml). commit: ${SHA}" \
+            -m "gates: tests (6 shards) + nix build + artifacts/smoke — all green." \
+            "${SHA}"
           git push origin "refs/tags/v${VERSION}"
           git push --force origin "${SHA}:refs/heads/stable"
           echo "✓ promoted ${RC_TAG} → v${VERSION} at ${SHA} (stable updated)"

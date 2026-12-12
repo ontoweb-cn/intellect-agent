@@ -69,6 +69,18 @@ def test_apply_bump_rewrites_all_carriers(carrier_tree):
     assert manifest["distribution"]["uvx"]["package"] == "intellect-agent[acp]==0.7.5"
 
 
+def test_plan_bump_reports_missing_carriers_instead_of_crashing(carrier_tree):
+    """Q-R-08: a missing carrier file is a report row, not a traceback."""
+    import shutil
+
+    root = carrier_tree(version="0.7.4")
+    shutil.rmtree(root / "rust-core")
+    rows = vc.plan_bump(root, "0.7.5")
+    missing = {path for path, current, _ in rows if current == "<file missing>"}
+    assert missing == {"rust-core/Cargo.toml", "rust-core/Cargo.lock"}
+    assert len(rows) == len(vc.CARRIERS)
+
+
 def test_apply_bump_is_idempotent(carrier_tree):
     root = carrier_tree(version="0.7.4")
     vc.apply_bump(root, "0.7.5")

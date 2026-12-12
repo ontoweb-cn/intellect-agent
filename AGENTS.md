@@ -386,8 +386,9 @@ Invariants:
   than `nix/tui.nix` at the claimed commit (stale npm-deps hash ⇒ rejected).
   Machines without nix rely on the `nix-lockfile-fix.yml` bot before claiming.
 - **Updater surface freeze** (RL-03): `tests/fixtures/updater_surface.json`
-  freezes every lazy import the `intellect update` entry points made across
-  the support window (all SemVer tags within 12 months, min 3). Renaming or
+  freezes every lazy import reachable from the `intellect update` entry
+  points through their same-file call closure, across the support window
+  (all SemVer tags within 12 months, min 3). Renaming or
   moving any frozen module/name REQUIRES a compat shim — see the lazy
   `__getattr__` re-export of `DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT` in
   `intellect_constants.py` for the pattern. `tests/ci/test_updater_surface.py`

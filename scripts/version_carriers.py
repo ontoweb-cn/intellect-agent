@@ -19,11 +19,15 @@ Design rules (see docs/plans/2026-12-12-intellect-improvement-plan… RL-01):
   * ``discover_unknown_carriers`` scans the repo for the current version
     string outside the table so future carriers cannot be added without
     registering them.
+
+Known limitation: anchored patterns use ``$`` line anchors, so a CRLF
+checkout (Windows autocrlf) fails consistency/apply loudly. LF checkouts
+(CI) are the authoritative environment; a CRLF failure is a false alarm,
+not a drift.
 """
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -34,11 +38,13 @@ SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
 
 
 # ── Carrier table ────────────────────────────────────────────────────────
-# kind "anchor": ``patterns`` is a list of (regex, expected_count).  The
-# regex contains ``{old}`` / ``{new}`` placeholders; a version-less variant
-# (``{v}``) is derived for the consistency check.
-# kind "global": replace every occurrence of the exact old version string.
-# ``min_count`` applies to global kinds (>=1 expected).
+# kind "anchor": ``patterns`` is a list of (regex, expected_count); the regex
+# carries an ``{old}`` placeholder instantiated with the escaped version for
+# matching.  Lockfiles are anchored by package name so third-party entries
+# that happen to share the version never match.
+# kind "global": every occurrence of the exact version string counts; the
+# consistency check requires the current version to appear at least once,
+# and apply replaces all of them.
 
 
 @dataclass(frozen=True)
@@ -46,7 +52,6 @@ class Carrier:
     path: str
     kind: str  # "anchor" | "global"
     patterns: tuple[tuple[str, int], ...] = field(default=())
-    min_count: int = 1
 
     @property
     def flexible(self) -> bool:
@@ -57,8 +62,8 @@ def _c(path: str, patterns: tuple[tuple[str, int], ...]) -> Carrier:
     return Carrier(path=path, kind="anchor", patterns=patterns)
 
 
-def _g(path: str, min_count: int = 1) -> Carrier:
-    return Carrier(path=path, kind="global", min_count=min_count)
+def _g(path: str) -> Carrier:
+    return Carrier(path=path, kind="global")
 
 
 CARRIERS: tuple[Carrier, ...] = (
@@ -206,7 +211,7 @@ def check_consistency(root: Path, reader=None) -> list[str]:
                 problems.append(f"{carrier.path}: does not contain version {version!r}")
             continue
         for pattern, expected in carrier.patterns:
-            pat = pattern.format(old=re.escape(version), new=re.escape(version))
+            pat = pattern.format(old=re.escape(version))
             hits = len(re.findall(pat, text))
             if hits != expected:
                 problems.append(
@@ -221,16 +226,18 @@ def plan_bump(root: Path, new_version: str) -> list[tuple[str, str, str]]:
     version = read_pyproject_version(root)
     rows: list[tuple[str, str, str]] = []
     for carrier in CARRIERS:
-        text = _carrier_text(root, carrier)
+        try:
+            text = _carrier_text(root, carrier)
+        except FileNotFoundError:
+            rows.append((carrier.path, "<file missing>", new_version))
+            continue
         if carrier.flexible:
             n = text.count(version)
             rows.append((carrier.path, f"{version} ×{n}", new_version))
             continue
         # Show the first anchored current value.
         first = carrier.patterns[0][0]
-        cur = re.search(
-            first.format(old=re.escape(version), new=re.escape(version)), text
-        )
+        cur = re.search(first.format(old=re.escape(version)), text)
         rows.append((
             carrier.path,
             cur.group(0) if cur else f"<{version} not found>",
@@ -342,14 +349,3 @@ def discover_unknown_carriers(root: Path, version: str | None = None) -> list[st
         except OSError:
             continue
     return unknown
-
-
-def acp_manifest_version(root: Path) -> str | None:
-    """Best-effort read of acp_registry/agent.json's version field."""
-    manifest = root / "acp_registry" / "agent.json"
-    if not manifest.exists():
-        return None
-    try:
-        return json.loads(manifest.read_text(encoding="utf-8")).get("version")
-    except (OSError, json.JSONDecodeError):
-        return None

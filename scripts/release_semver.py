@@ -21,6 +21,7 @@ so the whole flow is exercisable against throwaway clones in tests.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -45,7 +46,11 @@ NIX_HASH_FILE = "nix/tui.nix"
 
 def git(*args: str, cwd: Path, check: bool = False) -> str:
     result = subprocess.run(
-        ["git", *args], capture_output=True, text=True, cwd=str(cwd)
+        ["git", *args],
+        capture_output=True,
+        text=True,
+        cwd=str(cwd),
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
     )
     if check and result.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed: {result.stderr.strip()}")
@@ -55,7 +60,11 @@ def git(*args: str, cwd: Path, check: bool = False) -> str:
 def git_ok(*args: str, cwd: Path) -> bool:
     return (
         subprocess.run(
-            ["git", *args], capture_output=True, text=True, cwd=str(cwd)
+            ["git", *args],
+            capture_output=True,
+            text=True,
+            cwd=str(cwd),
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
         ).returncode
         == 0
     )
@@ -123,6 +132,18 @@ def open_rcs(repo: Path) -> list[tuple[str, str, str]]:
     return out
 
 
+def _resolved_by_final(repo: Path, version: str, sha: str) -> bool:
+    """True when an annotated final tag of *version* points at *sha* — i.e.
+    the claim was already promoted."""
+    for t in local_tags(repo, "v*"):
+        m = FINAL_TAG_RE.match(t)
+        if not m or m.group(1) != version or _tag_type(repo, t) != "tag":
+            continue
+        if _commit_sha(repo, t) == sha:
+            return True
+    return False
+
+
 def next_rc_number(repo: Path, version: str) -> int:
     nums = [0]
     for tag in local_tags(repo, "rc.*-v*") + local_tags(repo, "abandoned-rc.*-v*"):
@@ -177,7 +198,10 @@ def claim(repo: Path, commit: str, remote: str, assume_yes: bool) -> None:
             f"or refresh the hash and amend the bump commit."
         )
 
-    version = resolve_version_at(repo, sha)
+    try:
+        version = resolve_version_at(repo, sha)
+    except ValueError as e:
+        die(str(e))
     pending = open_rcs(repo)
     if pending:
         listing = ", ".join(t for t, _, _ in pending)
@@ -235,6 +259,11 @@ def abandon(repo: Path, tag: str, remote: str) -> None:
         die(f"cannot resolve {tag} to a commit")
     if f"abandoned-rc.{tag[3:]}" in set(local_tags(repo, "abandoned-rc.*-v*")):
         die(f"{tag} is already abandoned")
+    if _resolved_by_final(repo, version, sha):
+        die(
+            f"{tag} was already promoted to v{version} (same commit) — abandon "
+            f"is only for failed claims"
+        )
     marker = f"abandoned-rc.{n}-v{version}"
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ")
     message = (
@@ -244,12 +273,22 @@ def abandon(repo: Path, tag: str, remote: str) -> None:
     )
     if not git_ok("tag", "-a", marker, "-m", message, sha, cwd=repo):
         die(f"failed to create {marker}")
+    # Push the tombstone BEFORE touching the rc tag: if this fails (e.g. a
+    # stale remote marker of the same name with a different tag object), roll
+    # back to the pre-abandon state instead of leaving a half-transition.
+    if not git_ok("push", remote, f"refs/tags/{marker}", cwd=repo):
+        git("tag", "-d", marker, cwd=repo)
+        die(
+            f"failed to push {marker} to {remote} — local marker deleted, "
+            f"{tag} left untouched"
+        )
+    if not git_ok("push", remote, f":refs/tags/{tag}", cwd=repo):
+        print(
+            f"⚠ could not delete remote {tag} on {remote} — it is inert while "
+            f"{marker} exists; delete it manually"
+        )
     if not git_ok("tag", "-d", tag, cwd=repo):
         die(f"failed to delete local {tag}")
-    if not git_ok("push", remote, f"refs/tags/{marker}", cwd=repo):
-        die(f"failed to push {marker} to {remote}")
-    if not git_ok("push", remote, f":refs/tags/{tag}", cwd=repo):
-        print(f"⚠ could not delete remote {tag} on {remote} — delete it manually")
     print(
         f"✓ abandoned {tag} (marked as {marker}); version {version} may be re-claimed"
     )
@@ -264,6 +303,12 @@ def mirror(repo: Path, tag: str, github: str, gitee: str, with_stable: bool) -> 
     if not git_ok(
         "fetch", github, f"refs/tags/{tag}:refs/tags/{tag}", "--no-tags", cwd=repo
     ):
+        if git("rev-parse", "--verify", "--quiet", f"refs/tags/{tag}", cwd=repo):
+            die(
+                f"local {tag} differs from {github}'s (fetch refused to clobber "
+                f"it) — inspect both with `git show {tag}` and delete or rename "
+                f"the local one first"
+            )
         die(f"tag {tag} not found on {github}")
     if _tag_type(repo, tag) != "tag":
         die(
@@ -344,7 +389,10 @@ def verify_promotion(repo: Path, tag: str, remote: str) -> None:
         die(f"re-verification failed: {sha[:12]} is not reachable from {remote}/main")
 
     # 2. the tag's version matches the commit's pyproject version
-    at_commit = resolve_version_at(repo, sha)
+    try:
+        at_commit = resolve_version_at(repo, sha)
+    except ValueError as e:
+        die(str(e))
     if at_commit != version:
         die(
             f"re-verification failed: tag says v{version}, commit {sha[:12]} says v{at_commit}"
@@ -519,7 +567,9 @@ def main(argv: list[str] | None = None) -> None:
         if args.to_version:
             return args.to_version
         if not args.bump:
-            parser.error("plan/apply need either --bump {major,minor,patch} or --to X.Y.Z")
+            parser.error(
+                "plan/apply need either --bump {major,minor,patch} or --to X.Y.Z"
+            )
         return bump_version(current, args.bump)
 
     if args.cmd == "plan":

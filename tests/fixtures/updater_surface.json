@@ -9,7 +9,7 @@
       "_cmd_update_pip",
       "_update_via_zip"
     ],
-    "call_graph_depth": 1
+    "call_graph": "transitive same-file closure (plain Name calls only)"
   },
   "tags": [
     "v0.6.5",

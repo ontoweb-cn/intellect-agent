@@ -388,6 +388,54 @@ def test_gitee_release_workflow_is_reusable_and_publish_gated():
     ]
 
 
+# ── review hardening (2026-12-12 findings Q-R-03/04/05) ─────────────────
+
+
+def test_abandon_rejects_a_promoted_claim(repo: Path, capsys):
+    """Q-R-04: a claim that a final tag already resolved must not get a
+    "release attempt failed" tombstone."""
+    sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    rs.claim(repo, sha, remote="github", assume_yes=True)
+    _git(repo, "tag", "-a", "v0.7.4", "-m", "Intellect Agent v0.7.4", sha)
+
+    out = expect_exit(capsys, rs.abandon, repo, "rc.1-v0.7.4", "github")
+
+    assert "already promoted" in out
+    assert rs.local_tags(repo, "rc.*-v*") == ["rc.1-v0.7.4"]  # claim intact
+
+
+def test_abandon_rolls_back_when_the_marker_push_conflicts(repo: Path, capsys):
+    """Q-R-03: a stale remote tombstone (same name, different tag object)
+    must leave the claim untouched instead of a half-transition."""
+    sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _git(repo, "commit", "--allow-empty", "-m", "unrelated second commit")
+    other = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _git(repo, "tag", "-a", "abandoned-rc.1-v0.7.4", "-m", "stale marker", other)
+    _git(repo, "push", "github", "refs/tags/abandoned-rc.1-v0.7.4")
+    _git(repo, "tag", "-d", "abandoned-rc.1-v0.7.4")
+    _git(repo, "reset", "--hard", sha)  # back to the claimed commit
+    rs.claim(repo, sha, remote="github", assume_yes=True)
+
+    out = expect_exit(capsys, rs.abandon, repo, "rc.1-v0.7.4", "github")
+
+    assert "left untouched" in out
+    assert rs.local_tags(repo, "rc.*-v*") == ["rc.1-v0.7.4"]
+    assert rs.local_tags(repo, "abandoned-rc.*-v*") == []
+
+
+def test_mirror_distinguishes_a_local_clobber_from_a_missing_tag(repo: Path, capsys):
+    """Q-R-05: a fetch refusal caused by a divergent local tag must not be
+    reported as "tag not found"."""
+    sha = _promote(repo)
+    _git(repo, "tag", "-d", "v0.7.4")
+    _git(repo, "tag", "-a", "v0.7.4", "-m", "local object differs", sha)
+
+    out = expect_exit(capsys, rs.mirror, repo, "v0.7.4", "github", "origin", False)
+
+    assert "differs from" in out
+    assert "not found on" not in out
+
+
 def test_release_gate_yaml_matches_glob_source_of_truth():
     """The workflow's trigger list must stay in sync with the fnmatch tests above."""
     wf = _load_workflow("release-gate.yml")

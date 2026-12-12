@@ -5,8 +5,10 @@ An already-running old ``intellect update`` process lazy-imports from the NEW
 tree after the checkout is replaced mid-update. Renaming a module or function
 on that path breaks every old updater at a half-new tree. This script walks a
 support window of release tags, collects the imports made inside the update
-entry functions (plus one call-graph level into functions defined in the same
-file), and freezes the union into ``tests/fixtures/updater_surface.json``.
+entry functions and their transitive same-file call closure (every
+module-level function reachable from the entries by plain ``name(...)`` calls;
+methods and attributes are out of scope), and freezes the union into
+``tests/fixtures/updater_surface.json``.
 
 Support window (ruling 2026-12-12, #10): every SemVer tag created within the
 last 12 months; if fewer than --min-tags exist, the most recent --min-tags.
@@ -151,8 +153,10 @@ def surface_at_tag(repo: Path, tag: str) -> tuple[set[str], set[tuple[str, str]]
         fn_plain, fn_pairs = _imports_in(fn)
         plain |= fn_plain
         pairs |= fn_pairs
-        # one level into same-file functions (the call graph is walked with
-        # names only; methods/attributes are out of scope for this freeze)
+        # Transitive same-file closure: a callee's own plain-name calls are
+        # followed too (methods/attributes are out of scope for this freeze).
+        # This is deliberately stricter than the original "one level" design —
+        # a missed import breaks old updaters, an extra checked import does not.
         for n in ast.walk(fn):
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
                 callee = n.func.id
@@ -203,7 +207,7 @@ def build_surface(
             "window_months": window_months,
             "min_tags": min_tags,
             "entry_functions": list(ENTRY_FUNCTIONS),
-            "call_graph_depth": 1,
+            "call_graph": "transitive same-file closure (plain Name calls only)",
         },
         "tags": tags,
         "entries": entries,
