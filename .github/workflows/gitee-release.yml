@@ -362,16 +362,22 @@ jobs:
           set -euo pipefail
           TAG="${{ env.RELEASE_TAG }}"
 
-          # Wait briefly for release assets to be available via download URL
-          echo "Waiting for GitHub Release download URLs to propagate..."
-          sleep 10
-
-          # Download the pure Python wheel from the release
+          # Release listing can 404 for tens of seconds right after the
+          # publish step (API propagation); retry instead of a single shot.
+          # (gate-1 drill 2026-12-12: the dispatched v0.7.4 smoke failed on
+          # exactly this single-attempt wait.)
           mkdir -p /tmp/smoke-test
           cd /tmp/smoke-test
 
           # Get the release asset download URLs
-          ASSETS=$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>&1) || {
+          ASSETS=""
+          for i in 1 2 3 4 5 6; do
+            ASSETS=$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null || true)
+            [ -n "$ASSETS" ] && break
+            echo "  assets not listable yet (attempt $i/6), waiting 10s..."
+            sleep 10
+          done
+          [ -n "$ASSETS" ] || {
             echo "ERROR: Cannot list release assets for $TAG"
             exit 1
           }
