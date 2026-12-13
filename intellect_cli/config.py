@@ -1781,6 +1781,13 @@ DEFAULT_CONFIG = {
         "mode": "manual",
         "timeout": 60,
         "cron_mode": "deny",
+        # denial_breaker_threshold — AR-02: after this many consecutive
+        # smart-approval denials in one session, the denial message gains
+        # a stop-escalating addendum. Text-only: the guardian LLM is still
+        # consulted every time. 0 (or any non-positive value) disables the
+        # breaker. Manual user denials never count; any approval resets the
+        # tally, and /new (clear_session) clears it.
+        "denial_breaker_threshold": 3,
         # When true, /reload-mcp asks the user to confirm before rebuilding
         # the MCP tool set for the active session.  Reloading invalidates
         # the provider prompt cache (tool schemas are baked into the system

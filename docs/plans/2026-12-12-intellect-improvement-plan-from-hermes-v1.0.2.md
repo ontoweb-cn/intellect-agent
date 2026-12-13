@@ -352,7 +352,7 @@
 - **不做的一半**：「审批随 turn hold」在上游 2026-10-01 被回滚（`afc47d6e4f`）。另外 intellect 的工具调用在 turn 内本来就是串行执行，「hold」没有收益。
 - **intellect 现状**：`tools/approval.py` 是进程级状态（`_pending`、`_session_approved`、`_session_yolo`、`_permanent_approved`）。smart approve 走辅助 LLM。没有断路：模型反复撞同一条被拒的命令时，每次都再烧一次 guardian 调用。`approvals.mode` 默认是 `manual`，smart 模式要用户自己开，所以本任务只影响开了 smart 模式的用户。smart 拒绝现在只记 debug 级日志，没有可统计的数据。
 - **设计**：
-  1. 在 `tools/approval.py` 加 `_denial_tally`、`_record_denial`、`_reset_denials`、`_denial_breaker_addendum`。只在 smart approve 返回拒绝的分支计数。用户手动拒绝不计入。会话级与永久级批准、`/approve` 路径都复位。计数表按会话封顶，最久没被拒绝的先淘汰，否则长驻的 gateway 进程里会话键会无限增长。
+  1. 在 `tools/approval.py` 加 `_denial_tally`、`_record_denial`、`_reset_denials`、`_denial_breaker_addendum`。只在 smart approve 返回拒绝的分支计数。用户手动拒绝不计入。复位点：`approve_session` 与 `clear_session`（/new 不得让复用的 session key 继承旧计数——评审后补）。会话级与永久级批准、`/approve` 路径都复位。计数表按会话封顶，最久没被拒绝的先淘汰，否则长驻的 gateway 进程里会话键会无限增长。
   2. 新配置键 `approvals.denial_breaker_threshold`，加进 `DEFAULT_CONFIG` 的 `approvals:` 节，默认 3，0 为关闭。
   3. 硬止损不做（已裁决）。硬止损是指触发后同一会话的审批请求不再调用 guardian，直接拒绝，直到有一次批准复位或会话结束。上游没有走这一步，风险是连续 3 次拒绝之后，第 4 条本来无害的命令不经审查就被拒。本任务只做文案升级，但每一次 smart 拒绝都记一条带连续计数的结构化日志，不只是触发那一次。跑满一个发布版本后，「计数不小于阈值的拒绝有多少」就是硬止损能省下的 guardian 调用数，以后按这个数据再议。
 - **验收**：`tests/tools/test_approval_denial_breaker.py`：连续 3 次 smart 拒绝后，第 4 次的拒绝消息含断路文本；每一次 smart 拒绝都有一条带连续计数的日志事件；中间一次手动批准使计数复位；阈值为 0 时永不触发；用户手动拒绝不计数；计数表超过上限时淘汰最久没被拒绝的会话。

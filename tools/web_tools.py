@@ -960,6 +960,36 @@ async def web_extract_tool(
             else:
                 safe_urls.append(url)
 
+        # ── Website policy gate — uniform for EVERY backend (WE-01) ──
+        # Only firecrawl used to enforce check_website_access internally;
+        # tavily/exa/parallel/keenable (keyed and keyless) had no gate. The
+        # tool layer now applies the policy before dispatch, mirroring the
+        # SSRF loop's shape. Fail-open semantics belong to
+        # check_website_access itself (config errors never block).
+        policy_blocked: List[Dict[str, Any]] = []
+        policy_safe: List[str] = []
+        try:
+            from tools.website_policy import check_website_access as _policy_check
+        except Exception:  # noqa: BLE001 — policy module must never break extract
+            logger.debug("website_policy unavailable; policy gate skipped", exc_info=True)
+            _policy_check = None
+        if _policy_check is not None:
+            for url in safe_urls:
+                blocked = _policy_check(url)
+                if blocked:
+                    policy_blocked.append({
+                        "url": url, "title": "", "content": "",
+                        "error": blocked["message"],
+                        "blocked_by_policy": {
+                            "host": blocked["host"],
+                            "rule": blocked["rule"],
+                            "source": blocked["source"],
+                        },
+                    })
+                else:
+                    policy_safe.append(url)
+            safe_urls = policy_safe
+
         # Dispatch only safe URLs to the configured backend
         if not safe_urls:
             results = []
@@ -1033,6 +1063,36 @@ async def web_extract_tool(
         # Merge any SSRF-blocked results back in
         if ssrf_blocked:
             results = ssrf_blocked + results
+        if policy_blocked:
+            results = policy_blocked + results
+
+        # ── Final-URL re-check (WE-01): providers may follow redirects ──
+        # firecrawl (keyed and keyless) reports the post-redirect URL in
+        # `url`; other backends report the request URL, so the re-check
+        # degrades to a second confirmation there. Content from a URL that
+        # fails SSRF or policy is dropped (replaced with a typed error).
+        for entry in results:
+            if not isinstance(entry, dict) or entry.get("error"):
+                continue
+            entry_url = entry.get("url")
+            if not entry_url:
+                continue
+            recheck_blocked = None
+            if not is_safe_url(entry_url):
+                recheck_blocked = (
+                    "Blocked: the final URL (post-redirect) targets a "
+                    "private or internal network address"
+                )
+            elif _policy_check is not None:
+                recheck_blocked = _policy_check(entry_url)
+            if recheck_blocked:
+                entry["content"] = ""
+                entry["raw_content"] = ""
+                entry["final_url_blocked"] = True
+                entry["error"] = (
+                    recheck_blocked["message"]
+                    if isinstance(recheck_blocked, dict) else recheck_blocked
+                )
 
         response = {"results": results}
         
@@ -1134,6 +1194,7 @@ async def web_extract_tool(
                 "content": r.get("content", ""),
                 "error": r.get("error"),
                 **({  "blocked_by_policy": r["blocked_by_policy"]} if "blocked_by_policy" in r else {}),
+                **({"final_url_blocked": r["final_url_blocked"]} if "final_url_blocked" in r else {}),
             }
             for r in response.get("results", [])
         ]

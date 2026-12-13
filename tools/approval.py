@@ -507,6 +507,9 @@ def approve_session(session_key: str, pattern_key: str):
     """Approve a pattern for this session only."""
     with _lock:
         _session_approved.setdefault(session_key, set()).add(pattern_key)
+    # Any approval resets the denial breaker tally (AR-02): the agent
+    # complied, so the consecutive-denial streak is over.
+    _reset_denials(session_key)
 
 
 def enable_session_yolo(session_key: str) -> None:
@@ -533,6 +536,11 @@ def clear_session(session_key: str) -> None:
         _session_approved.pop(session_key, None)
         _session_yolo.discard(session_key)
         _pending.pop(session_key, None)
+        # AR-02: /new must not inherit a stale denial streak — a reused
+        # session_key would otherwise carry the old consecutive count into
+        # a fresh conversation. Inline pop: _reset_denials() would re-acquire
+        # this non-reentrant lock and deadlock.
+        _denial_tally.pop(session_key, None)
         entries = _gateway_queues.pop(session_key, [])
     for entry in entries:
         # Session-boundary cleanup should cancel any blocked approval waits
@@ -570,6 +578,8 @@ def is_approved(session_key: str, pattern_key: str) -> bool:
 
 def approve_permanent(pattern_key: str):
     """Add a pattern to the permanent allowlist."""
+    # (No session-scoped reset here: every call site pairs this with
+    # approve_session(session_key, ...), which resets the denial tally.)
     with _lock:
         _permanent_approved.add(pattern_key)
 
@@ -771,6 +781,85 @@ def _get_approval_timeout() -> int:
         return int(_get_approval_config().get("timeout", 60))
     except (ValueError, TypeError):
         return 60
+
+
+def _get_denial_breaker_threshold() -> int:
+    """Read the denial-breaker threshold (AR-02). 0 disables the breaker;
+    the default of 3 matches the upstream-honored convention."""
+    try:
+        return int(_get_approval_config().get("denial_breaker_threshold", 3))
+    except (ValueError, TypeError):
+        return 3
+
+
+# ── AR-02: denial breaker ───────────────────────────────────────────────
+# Consecutive SMART denials per session. Only smart-approval denials count
+# (manual user denials don't — they are deliberate human choices, not
+# reviewer spam). Any approval resets the tally. The breaker escalates the
+# denial TEXT only: the guardian LLM is still consulted every time (no hard
+# stop — ruling #22).
+
+_denial_tally: dict = {}                 # session_key -> consecutive count
+_DENIAL_TALLY_MAX_SESSIONS = 256         # bound the table in long-lived gateways
+
+
+def _record_denial(session_key: str) -> int:
+    """Bump and return the consecutive smart-denial count for *session_key*.
+
+    Re-inserting the key makes dict order an access-recency order, so the
+    cap evicts the LEAST-recently-denied session first.
+    """
+    with _lock:
+        count = _denial_tally.get(session_key, 0) + 1
+        _denial_tally.pop(session_key, None)
+        _denial_tally[session_key] = count
+        while len(_denial_tally) > _DENIAL_TALLY_MAX_SESSIONS:
+            _denial_tally.pop(next(iter(_denial_tally)))
+        return count
+
+
+def _reset_denials(session_key: str) -> None:
+    """Clear the consecutive-denial tally for *session_key*."""
+    if not session_key:
+        return
+    with _lock:
+        _denial_tally.pop(session_key, None)
+
+
+def _denial_breaker_addendum(threshold: int, count: int) -> str:
+    """Escalation text appended once the consecutive-denial threshold is
+    reached. Text-only: the reviewer is still consulted for every command."""
+    return (
+        f"\n\n⛔ DENIAL BREAKER ({count} consecutive denials, threshold "
+        f"{threshold}): the risk reviewer has denied every recent command "
+        f"in this session. STOP attempting variants of this command and ask "
+        f"the user for a safer approach instead of escalating further."
+    )
+
+
+def _finalize_smart_denial(session_key: str, description: str, scope: str) -> str:
+    """Build the smart-denial message: structured per-denial log with the
+    consecutive count (ruling #22) plus the breaker addendum at threshold.
+
+    Returns the message; callers keep their own result-dict shapes.
+    """
+    count = _record_denial(session_key)
+    threshold = _get_denial_breaker_threshold()
+    logger.warning(
+        "approval_denial_breaker: session=%s consecutive=%d threshold=%d "
+        "scope=%s description=%s",
+        session_key, count, threshold, scope, description[:120],
+    )
+    message = f"BLOCKED by smart approval: {description}."
+    if scope == "execute_code":
+        message += (" The execute_code script was assessed as genuinely "
+                    "dangerous. Do NOT retry.")
+    else:
+        message += (" The command was assessed as genuinely dangerous. "
+                    "Do NOT retry.")
+    if threshold > 0 and count >= threshold:
+        message += _denial_breaker_addendum(threshold, count)
+    return message
 
 
 def _get_cron_approval_mode() -> str:
@@ -1194,8 +1283,9 @@ def check_all_command_guards(command: str, env_type: str,
             combined_desc_for_llm = "; ".join(desc for _, desc, _ in warnings)
             return {
                 "approved": False,
-                "message": f"BLOCKED by smart approval: {combined_desc_for_llm}. "
-                           "The command was assessed as genuinely dangerous. Do NOT retry.",
+                "message": _finalize_smart_denial(
+                    session_key, combined_desc_for_llm, scope="terminal"
+                ),
                 "smart_denied": True,
             }
         # verdict == "escalate" → fall through to manual prompt
@@ -1588,9 +1678,9 @@ def check_execute_code_guard(code: str, env_type: str) -> dict:
         if verdict == "deny":
             return {
                 "approved": False,
-                "message": ("BLOCKED by smart approval: execute_code script "
-                            "execution was assessed as genuinely dangerous. "
-                            "Do NOT retry."),
+                "message": _finalize_smart_denial(
+                    session_key, description, scope="execute_code"
+                ),
                 "smart_denied": True,
                 "pattern_key": pattern_key,
                 "description": description,

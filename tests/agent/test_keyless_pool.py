@@ -130,3 +130,41 @@ def test_rescue_disabled_without_keyless_flag(registry, monkeypatch):
     wsr, _ = registry
     monkeypatch.setattr(wsr, "_keyless_fallback_enabled", lambda: False)
     assert wsr.get_keyless_provider("search") is None
+
+
+def test_rescue_exclusion_survives_keyless_view_primary(registry):
+    """WE-02: when the MAIN path itself was a keyless view, its name carries
+    the '-keyless' suffix and the old bare-name comparison never matched —
+    the rescue could pick the very vendor that just failed. The exclusion
+    must be normalised to the inner provider name.
+
+    Reproduction-first (drill plan WE-02 step 1): this test was written to
+    fail before the fix."""
+    wsr, providers = registry
+    # Simulate the real call site: the primary resolved to the keyless view
+    # of "tavily" (e.g. tier=free), and the rescue excludes provider.name.
+    primary = KeylessProviderView(providers["tavily"])
+    rescue = wsr.get_keyless_provider("search", exclude=primary.name)
+    assert rescue is not None
+    assert rescue.name != "tavily-keyless", (
+        "rescue must not pick the same vendor whose keyless view just failed"
+    )
+
+
+def test_rescue_view_exposes_inner_name(registry):
+    """WE-02: KeylessProviderView exposes inner_name for exclusion logic."""
+    wsr, providers = registry
+    view = KeylessProviderView(providers["exa"])
+    assert view.inner_name == "exa"
+    assert view.name == "exa-keyless"
+
+
+def test_rescue_keyed_primary_exclusion_unchanged(registry):
+    """Existing behaviour: a keyed primary ('firecrawl' bare name) still
+    excludes exactly that vendor."""
+    wsr, providers = registry
+    providers["firecrawl"] = _Provider("firecrawl", keyless=True)
+    wsr.register_provider(providers["firecrawl"])
+    rescue = wsr.get_keyless_provider("search", exclude="firecrawl")
+    assert rescue is not None
+    assert rescue.name != "firecrawl-keyless"
