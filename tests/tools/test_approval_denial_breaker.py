@@ -157,3 +157,11 @@ class TestResetPoints:
         approval._record_denial("sess-reset")
         approval.approve_session("sess-reset", "pattern")
         assert approval._denial_tally.get("sess-reset") is None
+
+    def test_clear_session_resets_tally(self):
+        """Q-AR2-01: /new (clear_session) must not leave a stale denial
+        streak on a reused session key."""
+        approval._record_denial("sess-clear")
+        assert approval._denial_tally.get("sess-clear") == 1
+        approval.clear_session("sess-clear")
+        assert approval._denial_tally.get("sess-clear") is None

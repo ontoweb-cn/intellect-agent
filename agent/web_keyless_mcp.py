@@ -76,7 +76,8 @@ def _decode_body(response: "httpx.Response") -> str:
     back to UTF-8 with replacement so parsing always gets a string.
     """
     content_type = response.headers.get("content-type", "")
-    m = re.search(r"charset=([\w\-]+)", content_type, re.IGNORECASE)
+    # tolerate quoted charsets: charset="gbk"
+    m = re.search(r'charset=["\']?([\w\-]+)', content_type, re.IGNORECASE)
     if m:
         try:
             return response.content.decode(m.group(1))

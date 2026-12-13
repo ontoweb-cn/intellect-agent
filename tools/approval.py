@@ -536,6 +536,11 @@ def clear_session(session_key: str) -> None:
         _session_approved.pop(session_key, None)
         _session_yolo.discard(session_key)
         _pending.pop(session_key, None)
+        # AR-02: /new must not inherit a stale denial streak — a reused
+        # session_key would otherwise carry the old consecutive count into
+        # a fresh conversation. Inline pop: _reset_denials() would re-acquire
+        # this non-reentrant lock and deadlock.
+        _denial_tally.pop(session_key, None)
         entries = _gateway_queues.pop(session_key, [])
     for entry in entries:
         # Session-boundary cleanup should cancel any blocked approval waits

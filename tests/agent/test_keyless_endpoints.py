@@ -405,3 +405,27 @@ def test_firecrawl_extract_keyless_reports_final_url(firecrawl_provider, monkeyp
     entry = results[0]
     assert entry["url"] == "https://final.example/after-redirect"
     assert entry["metadata"]["sourceURL"] == "https://final.example/after-redirect"
+
+
+def test_post_json_unknown_charset_falls_back_to_utf8(monkeypatch):
+    """Q-WE1-02: an unknown charset name (LookupError on .decode) falls
+    back to UTF-8 with replacement instead of crashing the parser."""
+    import httpx
+
+    import agent.web_keyless_mcp as wk
+
+    body = 'data: {"result": {"content": [{"text": "ok"}]}}\n\n'.encode("utf-8")
+
+    class _Resp:
+        status_code = 200
+
+        def raise_for_status(self):
+            return None
+
+        headers = {"content-type": "text/event-stream; charset=x-nonexistent"}
+        content = body
+
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: _Resp())
+    _session, result = wk._post_json("https://mcp.example/", {"q": 1}, 5)
+    assert result is not None
+    assert wk._extract_text(result.get("result") or {}) == "ok"
