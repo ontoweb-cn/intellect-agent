@@ -425,6 +425,23 @@ def test_gitee_release_workflow_is_reusable_and_publish_gated():
     ]
 
 
+def test_gitee_release_publish_updates_in_place_without_moving_tag():
+    """A re-dispatch must not delete/recreate the Release or its tag.
+
+    The old delete+create flow could move an already-published vX.Y.Z tag to
+    the current default-branch HEAD if tag cleanup succeeded. Re-runs should
+    upload assets with --clobber against the existing tag; first publishes
+    must use --verify-tag so no tag is created or moved implicitly.
+    """
+    wf = _load_workflow("gitee-release.yml")
+    steps = wf["jobs"]["publish-github-release"]["steps"]
+    runs = "\n".join(str(step.get("run", "")) for step in steps if isinstance(step, dict))
+    assert "gh release delete" not in runs
+    assert "--cleanup-tag" not in runs
+    assert "gh release upload" in runs and "--clobber" in runs
+    assert "--verify-tag" in runs
+
+
 # ── review hardening (2026-12-12 findings Q-R-03/04/05) ─────────────────
 
 

@@ -179,3 +179,48 @@ def test_rust_base_image_is_digest_pinned():
     assert rust_lines, "expected a rust toolchain FROM line"
     for line in rust_lines:
         assert re.search(r"@sha256:[0-9a-f]{64}", line), f"unpinned rust base image: {line}"
+
+
+def test_docker_workflow_supports_manual_release_backfill():
+    """Publishing must be manually retryable without moving tags or silently skipping.
+
+    ``workflow_dispatch`` takes an existing release tag, checks out that tag,
+    rejects missing Docker Hub credentials for release/dispatch runs, and only
+    tags the requested version (not :main/:latest) on backfill.
+    """
+    import yaml
+
+    wf_path = REPO_ROOT / ".github" / "workflows" / "docker-publish.yml"
+    wf = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+    on_block = wf.get(True, wf.get("on"))
+    assert "workflow_dispatch" in on_block
+    tag_input = on_block["workflow_dispatch"]["inputs"]["tag"]
+    assert tag_input["required"] is True and tag_input["type"] == "string"
+
+    text = wf_path.read_text(encoding="utf-8")
+    assert "Docker Hub credentials (DOCKERHUB_USERNAME/DOCKERHUB_TOKEN) are required" in text
+    assert "should_push" in text
+    assert "steps.dockerhub.outputs.available == 'true' &&" not in text
+
+    for job_name in ("build-amd64", "build-arm64"):
+        steps = wf["jobs"][job_name]["steps"]
+        checkouts = [
+            s for s in steps
+            if str(s.get("uses", "")).startswith("actions/checkout@")
+        ]
+        assert checkouts, f"{job_name} has no checkout"
+        assert "inputs.tag" in str(checkouts[0].get("with", {}).get("ref", ""))
+        meta = next(s for s in steps if s.get("name") == "Read project version")
+        assert "DISPATCH_TAG" in str(meta.get("env", {}))
+        scripts = "\n".join(str(s.get("run", "")) for s in steps)
+        assert "git_sha" in scripts
+        assert "steps.meta.outputs.git_sha" in text
+
+    merge = wf["jobs"]["merge"]
+    assert "workflow_dispatch" in merge.get("if", "")
+    merge_runs = "\n".join(
+        str(step.get("run", "")) for step in merge["steps"] if isinstance(step, dict)
+    )
+    assert "workflow_dispatch" in merge_runs
+    assert "DISPATCH_TAG" in merge_runs
+    assert "imagetools create" in merge_runs

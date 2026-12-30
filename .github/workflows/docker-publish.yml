@@ -1,6 +1,12 @@
 name: Docker Build and Publish
 
 on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag to backfill (e.g. vX.Y.Z); publishes :<tag> and :<version>'
+        required: true
+        type: string
   push:
     branches: [main]
     # TODO-011: tag 联动 — v* tags also publish the Docker image.
@@ -85,26 +91,52 @@ jobs:
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DISPATCH_TAG: ${{ inputs.tag }}
         run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            if ! printf '%s' "$DISPATCH_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "::error::workflow_dispatch requires tag like vX.Y.Z (got: ${DISPATCH_TAG:-<empty>})"
+              exit 1
+            fi
+          fi
           if [ -n "${DOCKERHUB_USERNAME}" ] && [ -n "${DOCKERHUB_TOKEN}" ]; then
             echo "available=true" >> "$GITHUB_OUTPUT"
+            if [ "${{ github.event_name }}" = "release" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ] || { [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; }; then
+              echo "should_push=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "should_push=false" >> "$GITHUB_OUTPUT"
+            fi
           else
             echo "available=false" >> "$GITHUB_OUTPUT"
+            if [ "${{ github.event_name }}" = "release" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+              echo "::error::Docker Hub credentials (DOCKERHUB_USERNAME/DOCKERHUB_TOKEN) are required for ${{ github.event_name }} image publication."
+              exit 1
+            fi
             echo "::notice::Docker Hub credentials are not configured; image push steps will be skipped."
           fi
 
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          ref: ${{ inputs.tag || github.sha }}
           submodules: recursive
 
       - name: Read project version
         id: meta
+        env:
+          DISPATCH_TAG: ${{ inputs.tag }}
         run: |
           VERSION=$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
           RUST_VERSION=$(python3 -c "import tomllib; print(tomllib.load(open('rust-core/Cargo.toml','rb'))['package']['version'])")
+          GIT_SHA=$(git rev-parse HEAD)
+          if [ -n "${DISPATCH_TAG:-}" ] && [ "v${VERSION}" != "${DISPATCH_TAG}" ]; then
+            echo "::error::requested tag ${DISPATCH_TAG} does not match pyproject version v${VERSION} at the checked-out ref"
+            exit 1
+          fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "rust_version=${RUST_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "git_sha=${GIT_SHA}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
@@ -121,10 +153,10 @@ jobs:
           platforms: linux/amd64
           tags: ${{ env.IMAGE_NAME }}:test
           build-args: |
-            INTELLECT_GIT_SHA=${{ github.sha }}
+            INTELLECT_GIT_SHA=${{ steps.meta.outputs.git_sha }}
             INTELLECT_VERSION=${{ steps.meta.outputs.version }}
             INTELLECT_RUST_VERSION=${{ steps.meta.outputs.rust_version }}
-            INTELLECT_RELEASE_TAG=${{ github.event_name == 'release' && github.event.release.tag_name || '' }}
+            INTELLECT_RELEASE_TAG=${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag || '' }}
           cache-from: type=gha,scope=docker-amd64
           cache-to: type=gha,mode=max,scope=docker-amd64
 
@@ -184,7 +216,7 @@ jobs:
           python -m pytest tests/docker/ -v --tb=short
 
       - name: Log in to Docker Hub
-        if: steps.dockerhub.outputs.available == 'true' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'release')
+        if: steps.dockerhub.outputs.should_push == 'true'
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f  # v4.6.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -195,20 +227,20 @@ jobs:
       # pattern for multi-runner multi-platform builds.
       - name: Push amd64 by digest
         id: push
-        if: steps.dockerhub.outputs.available == 'true' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'release')
+        if: steps.dockerhub.outputs.should_push == 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:
           context: .
           file: Dockerfile
           platforms: linux/amd64
           labels: |
-            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.revision=${{ steps.meta.outputs.git_sha }}
             org.opencontainers.image.version=${{ steps.meta.outputs.version }}
           build-args: |
-            INTELLECT_GIT_SHA=${{ github.sha }}
+            INTELLECT_GIT_SHA=${{ steps.meta.outputs.git_sha }}
             INTELLECT_VERSION=${{ steps.meta.outputs.version }}
             INTELLECT_RUST_VERSION=${{ steps.meta.outputs.rust_version }}
-            INTELLECT_RELEASE_TAG=${{ github.event_name == 'release' && github.event.release.tag_name || '' }}
+            INTELLECT_RELEASE_TAG=${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag || '' }}
           outputs: type=image,name=${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=docker-amd64
           cache-to: type=gha,mode=max,scope=docker-amd64
@@ -216,14 +248,14 @@ jobs:
       # Write the digest to a file and upload it as an artifact so the
       # merge job can stitch both per-arch digests into a manifest list.
       - name: Export digest
-        if: steps.dockerhub.outputs.available == 'true' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'release')
+        if: steps.dockerhub.outputs.should_push == 'true'
         run: |
           mkdir -p /tmp/digests
           digest="${{ steps.push.outputs.digest }}"
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest artifact
-        if: steps.dockerhub.outputs.available == 'true' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'release')
+        if: steps.dockerhub.outputs.should_push == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: digest-amd64
@@ -250,26 +282,52 @@ jobs:
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DISPATCH_TAG: ${{ inputs.tag }}
         run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            if ! printf '%s' "$DISPATCH_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "::error::workflow_dispatch requires tag like vX.Y.Z (got: ${DISPATCH_TAG:-<empty>})"
+              exit 1
+            fi
+          fi
           if [ -n "${DOCKERHUB_USERNAME}" ] && [ -n "${DOCKERHUB_TOKEN}" ]; then
             echo "available=true" >> "$GITHUB_OUTPUT"
+            if [ "${{ github.event_name }}" = "release" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ] || { [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; }; then
+              echo "should_push=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "should_push=false" >> "$GITHUB_OUTPUT"
+            fi
           else
             echo "available=false" >> "$GITHUB_OUTPUT"
+            if [ "${{ github.event_name }}" = "release" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+              echo "::error::Docker Hub credentials (DOCKERHUB_USERNAME/DOCKERHUB_TOKEN) are required for ${{ github.event_name }} image publication."
+              exit 1
+            fi
             echo "::notice::Docker Hub credentials are not configured; image push steps will be skipped."
           fi
 
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          ref: ${{ inputs.tag || github.sha }}
           submodules: recursive
 
       - name: Read project version
         id: meta
+        env:
+          DISPATCH_TAG: ${{ inputs.tag }}
         run: |
           VERSION=$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
           RUST_VERSION=$(python3 -c "import tomllib; print(tomllib.load(open('rust-core/Cargo.toml','rb'))['package']['version'])")
+          GIT_SHA=$(git rev-parse HEAD)
+          if [ -n "${DISPATCH_TAG:-}" ] && [ "v${VERSION}" != "${DISPATCH_TAG}" ]; then
+            echo "::error::requested tag ${DISPATCH_TAG} does not match pyproject version v${VERSION} at the checked-out ref"
+            exit 1
+          fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "rust_version=${RUST_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "git_sha=${GIT_SHA}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
@@ -288,7 +346,7 @@ jobs:
           platforms: linux/arm64
           tags: ${{ env.IMAGE_NAME }}:test
           build-args: |
-            INTELLECT_GIT_SHA=${{ github.sha }}
+            INTELLECT_GIT_SHA=${{ steps.meta.outputs.git_sha }}
             INTELLECT_VERSION=${{ steps.meta.outputs.version }}
             INTELLECT_RUST_VERSION=${{ steps.meta.outputs.rust_version }}
             INTELLECT_RELEASE_TAG=
@@ -305,10 +363,10 @@ jobs:
           platforms: linux/arm64
           tags: ${{ env.IMAGE_NAME }}:test
           build-args: |
-            INTELLECT_GIT_SHA=${{ github.sha }}
+            INTELLECT_GIT_SHA=${{ steps.meta.outputs.git_sha }}
             INTELLECT_VERSION=${{ steps.meta.outputs.version }}
             INTELLECT_RUST_VERSION=${{ steps.meta.outputs.rust_version }}
-            INTELLECT_RELEASE_TAG=${{ github.event_name == 'release' && github.event.release.tag_name || '' }}
+            INTELLECT_RELEASE_TAG=${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag || '' }}
           cache-from: type=gha,scope=docker-arm64
           cache-to: type=gha,mode=max,scope=docker-arm64
 
@@ -318,7 +376,7 @@ jobs:
           image: ${{ env.IMAGE_NAME }}:test
 
       - name: Log in to Docker Hub
-        if: steps.dockerhub.outputs.available == 'true' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'release')
+        if: steps.dockerhub.outputs.should_push == 'true'
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f  # v4.6.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -326,33 +384,33 @@ jobs:
 
       - name: Push arm64 by digest
         id: push
-        if: steps.dockerhub.outputs.available == 'true' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'release')
+        if: steps.dockerhub.outputs.should_push == 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:
           context: .
           file: Dockerfile
           platforms: linux/arm64
           labels: |
-            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.revision=${{ steps.meta.outputs.git_sha }}
             org.opencontainers.image.version=${{ steps.meta.outputs.version }}
           build-args: |
-            INTELLECT_GIT_SHA=${{ github.sha }}
+            INTELLECT_GIT_SHA=${{ steps.meta.outputs.git_sha }}
             INTELLECT_VERSION=${{ steps.meta.outputs.version }}
             INTELLECT_RUST_VERSION=${{ steps.meta.outputs.rust_version }}
-            INTELLECT_RELEASE_TAG=${{ github.event_name == 'release' && github.event.release.tag_name || '' }}
+            INTELLECT_RELEASE_TAG=${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag || '' }}
           outputs: type=image,name=${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=docker-arm64
           cache-to: type=gha,mode=max,scope=docker-arm64
 
       - name: Export digest
-        if: steps.dockerhub.outputs.available == 'true' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'release')
+        if: steps.dockerhub.outputs.should_push == 'true'
         run: |
           mkdir -p /tmp/digests
           digest="${{ steps.push.outputs.digest }}"
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest artifact
-        if: steps.dockerhub.outputs.available == 'true' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'release')
+        if: steps.dockerhub.outputs.should_push == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: digest-arm64
@@ -369,7 +427,7 @@ jobs:
   # On releases: tags :<release_tag_name> and :<semver> (e.g. 0.6.3).
   # ---------------------------------------------------------------------------
   merge:
-    if: github.repository == 'ontoweb-cn/intellect-agent' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'release') && needs.build-amd64.outputs.digest != '' && needs.build-arm64.outputs.digest != ''
+    if: github.repository == 'ontoweb-cn/intellect-agent' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'release') && needs.build-amd64.outputs.digest != '' && needs.build-arm64.outputs.digest != ''
     runs-on: ubuntu-latest
     needs: [build-amd64, build-arm64]
     timeout-minutes: 10
@@ -392,15 +450,30 @@ jobs:
 
       - name: Create manifest list and push
         working-directory: /tmp/digests
+        env:
+          IMAGE_NAME: ${{ env.IMAGE_NAME }}
+          DISPATCH_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           args=()
           for digest_file in *; do
             args+=("${IMAGE_NAME}@sha256:${digest_file}")
           done
-          if [ "${{ github.event_name }}" = "release" ]; then
+          EVENT="${{ github.event_name }}"
+          if [ "$EVENT" = "release" ]; then
             TAG="${{ github.event.release.tag_name }}"
             SEMVER="${{ needs.build-amd64.outputs.version }}"
+            docker buildx imagetools create \
+              -t "${IMAGE_NAME}:${TAG}" \
+              -t "${IMAGE_NAME}:${SEMVER}" \
+              "${args[@]}"
+          elif [ "$EVENT" = "workflow_dispatch" ]; then
+            TAG="${DISPATCH_TAG}"
+            SEMVER="${{ needs.build-amd64.outputs.version }}"
+            if [ "v${SEMVER}" != "${TAG}" ]; then
+              echo "::error::dispatch tag ${TAG} does not match built version v${SEMVER}"
+              exit 1
+            fi
             docker buildx imagetools create \
               -t "${IMAGE_NAME}:${TAG}" \
               -t "${IMAGE_NAME}:${SEMVER}" \
@@ -411,16 +484,19 @@ jobs:
               -t "${IMAGE_NAME}:latest" \
               "${args[@]}"
           fi
-        env:
-          IMAGE_NAME: ${{ env.IMAGE_NAME }}
 
       - name: Inspect image
+        env:
+          IMAGE_NAME: ${{ env.IMAGE_NAME }}
+          DISPATCH_TAG: ${{ inputs.tag }}
         run: |
-          if [ "${{ github.event_name }}" = "release" ]; then
+          EVENT="${{ github.event_name }}"
+          if [ "$EVENT" = "release" ]; then
             docker buildx imagetools inspect "${IMAGE_NAME}:${{ github.event.release.tag_name }}"
+            docker buildx imagetools inspect "${IMAGE_NAME}:${{ needs.build-amd64.outputs.version }}"
+          elif [ "$EVENT" = "workflow_dispatch" ]; then
+            docker buildx imagetools inspect "${IMAGE_NAME}:${DISPATCH_TAG}"
             docker buildx imagetools inspect "${IMAGE_NAME}:${{ needs.build-amd64.outputs.version }}"
           else
             docker buildx imagetools inspect "${IMAGE_NAME}:main"
           fi
-        env:
-          IMAGE_NAME: ${{ env.IMAGE_NAME }}
