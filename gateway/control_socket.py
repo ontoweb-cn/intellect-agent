@@ -372,8 +372,12 @@ def _peer_allowed(conn: socket.socket) -> bool:
     uid = _peer_uid(conn)
     if uid is None:
         return True
+    getuid = getattr(os, "getuid", None)
+    if getuid is None:
+        # Windows has no os.getuid; the peer UID is unverifiable there.
+        return True
     try:
-        expected = os.getuid()
+        expected = getuid()
     except Exception:
         return True
     if uid != expected:

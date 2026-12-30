@@ -6,7 +6,6 @@ directory tightening, symlink socket-path refusal and same-UID peer checks.
 
 from __future__ import annotations
 
-import json
 import os
 import socket as _socket
 import stat
@@ -132,3 +131,10 @@ def test_peer_uid_unavailable_still_serves(tmp_path, monkeypatch):
         assert resp is not None and resp["ok"] is True
     finally:
         server.stop()
+
+
+def test_peer_allowed_when_getuid_unavailable_is_fail_open(monkeypatch):
+    """Windows has no os.getuid; an unverifiable peer must stay allowed."""
+    monkeypatch.setattr(control_socket, "_peer_uid", lambda _conn: 12345)
+    monkeypatch.delattr(os, "getuid", raising=False)
+    assert control_socket._peer_allowed(object()) is True
