@@ -27,7 +27,7 @@ Discovered 1 test files (0 tests) under ['tests/ci/test_updater_surface.py']; ru
   ║ tests/ci/test_updater_surface.py:65: AssertionError
   ║ =============================== warnings summary ===============================
   ║ tests/ci/test_updater_surface.py::test_frozen_names_import_on_the_current_tree
-  ║   /Users/simon/workspace/intellect-agent/intellect_community_core/__init__.py:92: UserWarning: intellect_community_core: compiled extension version mismatch — extension reports '0.7.4' but the Python wrapper expects '0.7.5' (rust-core/Cargo.toml). Run `maturin develop --release -m rust-core/Cargo.toml` to rebuild.
+  ║   <HOME>/workspace/intellect-agent/intellect_community_core/__init__.py:92: UserWarning: intellect_community_core: compiled extension version mismatch — extension reports '0.7.4' but the Python wrapper expects '0.7.5' (rust-core/Cargo.toml). Run `maturin develop --release -m rust-core/Cargo.toml` to rebuild.
   ║     warnings.warn(
   ║ 
   ║ -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
@@ -53,7 +53,7 @@ Discovered 1 test files (0 tests) under ['tests/ci/test_updater_surface.py']; ru
 === Failure output ===
 
 --- tests/ci/test_updater_surface.py ---
-/Users/simon/workspace/intellect-agent/.venv/lib/python3.12/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+<HOME>/workspace/intellect-agent/.venv/lib/python3.12/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
 The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
 
   warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
@@ -81,7 +81,7 @@ E       assert not {'v0.7.5'}
 tests/ci/test_updater_surface.py:65: AssertionError
 =============================== warnings summary ===============================
 tests/ci/test_updater_surface.py::test_frozen_names_import_on_the_current_tree
-  /Users/simon/workspace/intellect-agent/intellect_community_core/__init__.py:92: UserWarning: intellect_community_core: compiled extension version mismatch — extension reports '0.7.4' but the Python wrapper expects '0.7.5' (rust-core/Cargo.toml). Run `maturin develop --release -m rust-core/Cargo.toml` to rebuild.
+  <HOME>/workspace/intellect-agent/intellect_community_core/__init__.py:92: UserWarning: intellect_community_core: compiled extension version mismatch — extension reports '0.7.4' but the Python wrapper expects '0.7.5' (rust-core/Cargo.toml). Run `maturin develop --release -m rust-core/Cargo.toml` to rebuild.
     warnings.warn(
 
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html

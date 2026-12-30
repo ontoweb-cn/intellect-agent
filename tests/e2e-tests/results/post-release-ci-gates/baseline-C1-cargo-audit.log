@@ -1,4 +1,4 @@
-      Loaded 1711 security advisories (from /Users/simon/.cargo/advisory-dbs/advisory-db-3157b0e258782691)
+      Loaded 1711 security advisories (from <HOME>/.cargo/advisory-dbs/advisory-db-3157b0e258782691)
     Scanning Cargo.lock for vulnerabilities (77 crate dependencies)
 Crate:     serde_json
 Version:   1.0.150

@@ -33,13 +33,13 @@
 
 ### 3.1 入口与触发
 
-- **自动触发**：推送到 `main` 或 PR 时，`Tests` workflow 的 6 个 shard 会运行 `tests/ci/test_updater_surface.py`（通常落在 `test (1)`）。
+- **自动触发**：推送到 `main` 或 PR 时，`Tests` workflow 的 6 个 shard 会运行 `tests/ci/test_updater_surface.py`（通常落在 `test (1)`）。`test` job 的 checkout 显式设置 `fetch-tags: true`，确保支持窗口检查能看到发布 tag；若 tags 不可见，测试会以“support window is empty”失败而不是空通过。
 - **直接入口**：`scripts/run_tests.sh tests/ci/test_updater_surface.py`。
 - **冻结面生成/更新工具**：`.venv/bin/python scripts/audit_updater_surface.py`（只查看）与 `--write`（重写 fixture）。
 
 ### 3.2 操作步骤
 
-1. **看失败提示**：若失败信息写着 `release tags entered the support window but are not in the frozen surface`，说明有发布 tag（例如刚晋级的新 tag）进入窗口但尚未写入冻结面。
+1. **看失败提示**：若失败信息写着 `release tags entered the support window but are not in the frozen surface`，说明有发布 tag（例如刚晋级的新 tag）进入窗口但尚未写入冻结面。正常情况下晋级 final tag 时 release-gate 的 Promote job 会自动刷新并提交；只有自动步骤失败、手工创建 tag 或调整窗口规则时才需要手工执行下面步骤。
 2. **本地复现**：
    ```bash
    scripts/run_tests.sh tests/ci/test_updater_surface.py
@@ -75,7 +75,8 @@
 - fixture 是 **行为契约**：允许新增懒加载依赖（不会失败），但删除/重命名冻结名会失败。
 - 静态 AST 审计看不到 `importlib.import_module(...)` 等动态导入；重命名相关模块前需人工 grep 动态导入。
 - 不要用「手工缩小窗口」来绕过新 tag；窗口规则与 `rule` 字段受测试保护。
-- 发布晋级后本检查**会**因新 tag 进入窗口而需要一次 fixture 刷新，这是预期后置步骤，不是回归缺陷。
+- 发布晋级后本检查**会**因新 tag 进入窗口而需要一次 fixture 刷新；release-gate 的 Promote job 现已自动完成该步骤（运行 `python3 scripts/audit_updater_surface.py --write`，仅提交 `tests/fixtures/updater_surface.json`，推送失败会重试）。若该步失败或手工创建 tag，按 §3.2 手工刷新并提交。
+- 测试依赖本地 git tag 可见性：`Tests` `test` job 已显式 `fetch-tags: true`；本地浅克隆若无 tags，`test_fixture_covers_the_support_window` 的“support window is empty”断言会失败并提示补抓 tags，不要忽略该提示。
 
 ## 4. 功能二：Windows 跨平台隐患排查（Lint）
 
@@ -112,6 +113,12 @@
 | 修复提示与运行期实际表现不一致 | 例如调用被 `try/except` 包裹、Windows 实际可达性低 | 仍应消除静态命中：改为显式安全写法或带理由豁免，而不是忽略门禁 |
 | 误报且无法改代码 | 第三方生成代码等 | 加入检查器既有排除清单需评审；一般优先用同行豁免标记并写清原因 |
 
+### 4.4 安全边界：Windows 与不可验证 peer
+
+- `gateway/control_socket.py` 的 peer UID 校验在 Linux 用 `SO_PEERCRED`、macOS/BSD 用 `getpeereid`；Windows 没有这两种接口也没有 `os.getuid`，`_peer_uid` 返回 `None`、`_peer_allowed` 按「无法验证即放行」处理（已有测试 `test_peer_allowed_when_getuid_unavailable_is_fail_open` 固化）。
+- 因此 Windows 上控制 socket 的访问控制依赖 `INTELLECT_HOME`（socket 所在目录）的 ACL，而不是 UID 比较；请将 `INTELLECT_HOME` 放在仅当前用户可访问的位置。若需跨用户隔离，应改用带显式用户 DACL 的命名管道/等价机制，并在 Windows 实机验证目录 ACL。
+- 同样地，`getuid()` 调用抛异常时保持 fail-open（`_peer_allowed` 不崩溃也不误拒）；这是既有契约，修改该函数时须同步更新对应测试。
+
 ## 5. 功能三：Rust 供应链审计（Rust CI）
 
 ### 5.1 入口与触发
@@ -129,7 +136,7 @@
 
 1. **记录现状**：保存 `cargo deny check` / `cargo audit` 的漏洞 ID、受影响 crate 版本与修复版本；确认是直接依赖还是传递依赖（`cargo tree -i <crate> --locked`）。
 2. **升级依赖**：
-   - 若 `Cargo.toml` 的版本约束已允许修复版本（例如 `serde_json = "1"`），只需更新 lockfile：
+   - 若 `Cargo.toml` 的版本约束已允许修复版本（例如 `serde_json = "1.0.157"`），只需更新 lockfile：
      ```bash
      cd rust-core
      cargo update -p serde_json
@@ -157,7 +164,7 @@
 | 现象 | 含义 | 处置 |
 |---|---|---|
 | `advisories FAILED` / `cargo audit` 报 `vulnerabilities found` | 锁定的依赖命中漏洞公告 | 升级到公告给出的修复版本；不得直接忽略有修复版本的漏洞 |
-| 公告为 `unmaintained` 且无安全修复 | 依赖停止维护，非漏洞 | 可在 `rust-core/deny.toml` 的 `ignore` 中**带原因注释**显式记录（参考 `RUSTSEC-2024-0449`），并在评审中说明迁移计划 |
+| 公告为 `unmaintained` 且无安全修复 | 依赖停止维护，非漏洞 | 可在 `rust-core/deny.toml` 的 `ignore` 中**带原因注释**显式记录（当前白名单：`RUSTSEC-2024-0449` unsafe-libyaml；待 `serde_yaml` 迁移后移除），并在评审中说明迁移计划 |
 | `bans` / `licenses` / `sources` 失败 | 重复版本、许可证不在白名单、非允许来源 | 按 `deny.toml` 规则处理并评审；不要为过门禁随意扩大 allow 列表 |
 | `cargo update` 后 `Cargo.lock` 出现大量无关改动 | 解析范围过宽 | 用 `-p <crate>` 收紧；必要时 `--precise <version>`；复核 diff |
 
@@ -181,11 +188,12 @@
 
 ## 8. 常见问题
 
-- **为什么刚发完版 Tests 就红了？** 新晋级 tag 进入支持窗口，fixture 必须把新 tag 纳入；按第 3 节刷新即可。
+- **为什么刚发完版 Tests 就红了？** 新晋级 tag 进入支持窗口，fixture 必须把新 tag 纳入。release-gate Promote 现在会自动刷新并提交 fixture；若自动步骤失败或手工发布 tag，按第 3 节刷新即可。若提示 `support window is empty`，说明 checkout 没抓到 tags（检查 `fetch-tags: true`）。
 - **为什么 `cargo-deny` 过了但 `cargo-audit` 挂了（或反之）？** 两者数据源与策略不同：`cargo-audit` 聚焦漏洞公告；`cargo-deny` 还查许可证、禁用来源、重复版本。必须两者都绿（CI 分别执行）。
 - **能直接加 `ignore` 让门禁变绿吗？** 只有在公告无可用修复且风险已评估（例如 unmaintained）时，才在 `deny.toml` 带原因记录；有修复版本的漏洞必须升级。
 - **可以给 Windows footgun 步骤加 `|| true` 吗？** 不可以。该步骤是 blocking 门禁，`tests/test_lint_config.py` 会阻断这种掩码。
 - **Nix 构建会受 Rust lockfile 影响吗？** 当前 Nix 只覆盖 Python/TUI npm 依赖，不构建 `rust-core`，因此 `Cargo.lock` 升级不需要 Nix hash 刷新；若未来 Nix 接入 Rust 构建，需要重新评估。
+- **`serde_json` 的修复版本如何防止回退？** `Cargo.toml` 已显式要求 `serde_json = "1.0.157"`（Cargo caret 语义等价 `>=1.0.157,<2`），`Cargo.lock` 固定实际解析版本；重建 lockfile 或更新依赖时都不会掉回受影响的 `1.0.150`。
 
 ## 9. 变更记录
 

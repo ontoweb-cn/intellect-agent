@@ -334,7 +334,9 @@ def _peer_uid(conn: socket.socket) -> Optional[int]:
 
     Linux exposes ``SO_PEERCRED``; macOS/BSD expose ``getpeereid(2)`` which
     Python does not wrap, so resolve it via ``ctypes``.  Returns None when
-    unavailable (callers then rely on the 0600 socket mode).
+    unavailable (callers then rely on the 0600 socket mode).  Windows has
+    neither primitive, so this always returns None there and local access
+    control depends on the socket directory's ACL.
     """
     try:
         if hasattr(socket, "SO_PEERCRED"):
@@ -368,7 +370,12 @@ def _peer_uid(conn: socket.socket) -> Optional[int]:
 
 
 def _peer_allowed(conn: socket.socket) -> bool:
-    """Reject connections from a different UID; allow when unverifiable."""
+    """Reject connections from a different UID; allow when unverifiable.
+
+    Platforms without ``os.getuid`` (Windows) and peers whose UID cannot be
+    resolved are deliberately fail-open; there the security boundary is the
+    socket directory permissions/ACL, not this UID comparison.
+    """
     uid = _peer_uid(conn)
     if uid is None:
         return True

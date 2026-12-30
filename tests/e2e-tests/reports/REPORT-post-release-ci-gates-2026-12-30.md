@@ -62,7 +62,7 @@
 | 补充 | 证据日志提交（`785463d`）重跑 | **PASS** | `Tests` run [52752578722](https://github.com/ontoweb-cn/intellect-agent/actions/runs/52752578722) success（6m32s，6 shards + 辅助 jobs）；`Lint` run [52752578675](https://github.com/ontoweb-cn/intellect-agent/actions/runs/52752578675) success（35s）；不含 `rust-core/**` 变更故不触发 Rust CI |
 | 补充 | 报告/记忆收尾提交（`2b989c5`）重跑 | **PASS** | `Tests` run [52753831329](https://github.com/ontoweb-cn/intellect-agent/actions/runs/52753831329) success（6m40s，6 shards + 辅助 jobs）；`Lint` run [52753831336](https://github.com/ontoweb-cn/intellect-agent/actions/runs/52753831336) success（35s） |
 
-**统计**：共 23 条用例/检查项（A 4、B 5、C 6、D 5）+ 2 组补充重跑记录（`785463d`、`2b989c5`，均因新增 `.log` 文件触发 Tests/Lint 并全绿）；最终 md-only 收尾不触发三门禁。基线预期失败 3 条（A1/B1/C1），修复后目标项全部通过；无未解释失败。
+**统计**：共 20 条用例/检查项（A 4、B 5、C 6、D 5）+ 2 组补充重跑记录（`785463d`、`2b989c5`，均因新增 `.log` 文件触发 Tests/Lint 并全绿）；最终 md-only 收尾不触发三门禁。基线预期失败 3 条（A1/B1/C1），修复后目标项全部通过；无未解释失败。
 
 ## 3. 交付物清单
 

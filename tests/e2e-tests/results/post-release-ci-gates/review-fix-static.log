@@ -1,0 +1,17 @@
+=== YAML parse ===
+.github/workflows/tests.yml jobs: 6
+.github/workflows/release-gate.yml jobs: 4
+.github/workflows/lint.yml jobs: 5
+bash -n exit: 0 
+=== ruff ===
+All checks passed!
+RUFF_EXIT:0
+=== py_compile ===
+py_compile OK
+=== footgun scan ===
+✓ No Windows footguns found (744 file(s) scanned).
+FOOTGUN_EXIT:0
+=== git diff --check ===
+diff check OK
+=== cargo metadata --locked ===
+cargo metadata locked OK

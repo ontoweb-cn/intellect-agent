@@ -92,6 +92,12 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # tests/ci/test_updater_surface.py computes the updater support
+          # window from release tags (`git tag`). The default shallow checkout
+          # has no tags, which would make the fixture check vacuous; fetch all
+          # tags explicitly so the gate always sees the real support window.
+          fetch-tags: true
 
       - name: Restore duration cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0

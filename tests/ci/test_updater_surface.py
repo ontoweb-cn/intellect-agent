@@ -60,6 +60,18 @@ def test_fixture_covers_the_support_window():
             min_tags=FIXTURE["rule"]["min_tags"],
         )
     )
+    assert expected, (
+        "support window is empty — no SemVer tags are visible to git; "
+        "the test checkout must fetch tags (fetch-tags: true)"
+    )
+    recent = {
+        tag
+        for _, tag in audit.semver_tags(REPO_ROOT)[: FIXTURE["rule"]["min_tags"]]
+    }
+    assert recent <= expected, (
+        "support window omitted the most recent release tags: "
+        f"{sorted(recent - expected)}"
+    )
     recorded = set(FIXTURE["tags"])
     missing = expected - recorded
     assert not missing, (

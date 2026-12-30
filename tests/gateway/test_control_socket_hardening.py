@@ -138,3 +138,15 @@ def test_peer_allowed_when_getuid_unavailable_is_fail_open(monkeypatch):
     monkeypatch.setattr(control_socket, "_peer_uid", lambda _conn: 12345)
     monkeypatch.delattr(os, "getuid", raising=False)
     assert control_socket._peer_allowed(object()) is True
+
+
+def test_peer_allowed_when_getuid_raises_is_fail_open(monkeypatch):
+    """A failing os.getuid() lookup must not turn an unverifiable peer into a
+    crash or a rejection; the helper stays fail-open."""
+    monkeypatch.setattr(control_socket, "_peer_uid", lambda _conn: 12345)
+
+    def _boom():
+        raise OSError("getuid unavailable")
+
+    monkeypatch.setattr(os, "getuid", _boom)
+    assert control_socket._peer_allowed(object()) is True

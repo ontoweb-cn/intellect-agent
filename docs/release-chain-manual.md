@@ -44,6 +44,7 @@
 预期：
 - 三条门禁：完整测试（6 个分片）、nix 构建（含 TUI 哈希校验）、产物构建 + wheel 冒烟（复用发布产物流水线，只构建不发布）。
 - 全部成功后晋级：复核认领（提交在远端 main、版本号与提交一致、无其他未决认领），然后在该提交上创建附注标签 `v<X.Y.Z>` 并推送，同时把远端 `stable` 分支指到同一提交。
+- 晋级创建 final tag 后，同一 Promote job 会立即在 main 上运行 `python scripts/audit_updater_surface.py --write` 并自动提交 `tests/fixtures/updater_surface.json`（新 tag 已进入更新器支持窗口）；若该步失败，Promote 会报错，需在 main 上手工执行并推送。
 - 门禁失败不晋级、不可豁免；重跑失败 job 不算豁免。真失败在 main 上修好后放弃当前认领、重新认领。
 - rc 标签不匹配任何发布流水线的触发模式，不会发布产物。
 
@@ -63,6 +64,7 @@
 预期：
 - 正在运行的旧版本执行 `intellect update` 时，更新脚本会读取仓库新代码里的一组固定入口（更新命令本体、检查、pip 路径、ZIP 兜底）。这些入口用到的模块名和函数名被一份提交进仓库的清单冻结（`tests/fixtures/updater_surface.json`）；重命名或移动它们之前必须保留兼容别名，否则所有旧版本的更新都会中断。
 - 清单由 `python scripts/audit_updater_surface.py` 生成，覆盖最近 12 个月内的全部发布标签（不足 3 个时取最近 3 个）。`tests/ci/test_updater_surface.py` 逐项验证清单里的模块可导入、名字存在；全部跳过即失败。
+- 晋级 final tag 时 release-gate 的 Promote job 会自动重生成并提交该清单；若自动步骤失败或手工创建 tag，请在 main 上运行 `python scripts/audit_updater_surface.py --write` 并提交。Tests job 显式抓取 tags（`fetch-tags: true`），避免无 tag 的浅检出使窗口检查空通过。
 - 支持范围以清单记录的标签集合为准，悄悄缩小支持范围会让测试变红。
 - 已知局限：旧版本里的动态导入（`importlib.import_module`）静态审计覆盖不到，写进 runbook。
 

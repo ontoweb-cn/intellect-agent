@@ -368,6 +368,38 @@ def test_tests_workflow_is_reusable():
     )
 
 
+def test_tests_workflow_fetches_tags_for_updater_surface():
+    """The updater support-window test reads release tags via `git tag`; the
+    test job must fetch them explicitly instead of relying on checkout
+    defaults (shallow, no tags would make the coverage check vacuous)."""
+    wf = _load_workflow("tests.yml")
+    steps = wf["jobs"]["test"]["steps"]
+    checkouts = [
+        step for step in steps
+        if str(step.get("uses", "")).startswith("actions/checkout@")
+    ]
+    assert checkouts, "tests.yml test job has no checkout step"
+    with_ = checkouts[0].get("with", {}) or {}
+    assert with_.get("fetch-tags") is True or with_.get("fetch-depth") == 0, (
+        "tests.yml test checkout must fetch tags (fetch-tags: true or "
+        "fetch-depth: 0) for tests/ci/test_updater_surface.py"
+    )
+
+
+def test_release_gate_promote_refreshes_updater_surface_fixture():
+    """Promoting creates the final tag, which immediately enters the updater
+    support window. The promote job must refresh the frozen surface on main so
+    main's Tests gate does not turn red after every release."""
+    wf = _load_workflow("release-gate.yml")
+    steps = wf["jobs"]["promote"]["steps"]
+    promote_runs = "\n".join(
+        str(step.get("run", "")) for step in steps if isinstance(step, dict)
+    )
+    assert "audit_updater_surface.py --write" in promote_runs
+    assert "tests/fixtures/updater_surface.json" in promote_runs
+    assert "git push origin HEAD:main" in promote_runs
+
+
 def test_gitee_release_workflow_is_reusable_and_publish_gated():
     wf = _load_workflow("gitee-release.yml")
     call = _on(wf)["workflow_call"]

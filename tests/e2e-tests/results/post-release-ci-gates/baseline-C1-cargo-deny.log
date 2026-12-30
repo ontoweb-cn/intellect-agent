@@ -1,5 +1,5 @@
 error[vulnerability]: Deserializing RawValue from Map skips JSON validation
-   ┌─ /Users/simon/workspace/intellect-agent/rust-core/Cargo.lock:57:1
+   ┌─ <HOME>/workspace/intellect-agent/rust-core/Cargo.lock:57:1
    │
 57 │ serde_json 1.0.150 registry+https://github.com/rust-lang/crates.io-index
    │ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ security vulnerability detected
@@ -49,7 +49,7 @@ error[vulnerability]: Deserializing RawValue from Map skips JSON validation
      └── intellect-community-core v0.7.5
 
 error[vulnerability]: Parsing Value from untrusted input can overflow stack
-   ┌─ /Users/simon/workspace/intellect-agent/rust-core/Cargo.lock:57:1
+   ┌─ <HOME>/workspace/intellect-agent/rust-core/Cargo.lock:57:1
    │
 57 │ serde_json 1.0.150 registry+https://github.com/rust-lang/crates.io-index
    │ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ security vulnerability detected
@@ -85,7 +85,7 @@ error[vulnerability]: Parsing Value from untrusted input can overflow stack
      └── intellect-community-core v0.7.5
 
 error[vulnerability]: Deserialization of `bool` in a map key can produce non-UTF-8 error message
-   ┌─ /Users/simon/workspace/intellect-agent/rust-core/Cargo.lock:57:1
+   ┌─ <HOME>/workspace/intellect-agent/rust-core/Cargo.lock:57:1
    │
 57 │ serde_json 1.0.150 registry+https://github.com/rust-lang/crates.io-index
    │ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ security vulnerability detected

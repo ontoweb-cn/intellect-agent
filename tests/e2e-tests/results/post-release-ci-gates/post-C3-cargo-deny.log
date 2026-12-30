@@ -1,17 +1,17 @@
 warning[license-not-encountered]: license was not encountered
-   ┌─ /Users/simon/workspace/intellect-agent/rust-core/deny.toml:40:6
+   ┌─ <HOME>/workspace/intellect-agent/rust-core/deny.toml:40:6
    │
 40 │     "ISC",
    │      ━━━ unmatched license allowance
 
 warning[license-not-encountered]: license was not encountered
-   ┌─ /Users/simon/workspace/intellect-agent/rust-core/deny.toml:41:6
+   ┌─ <HOME>/workspace/intellect-agent/rust-core/deny.toml:41:6
    │
 41 │     "MPL-2.0",
    │      ━━━━━━━ unmatched license allowance
 
 warning[duplicate]: found 2 duplicate entries for crate 'syn'
-   ┌─ /Users/simon/workspace/intellect-agent/rust-core/Cargo.lock:64:1
+   ┌─ <HOME>/workspace/intellect-agent/rust-core/Cargo.lock:64:1
    │  
 64 │ ╭ syn 2.0.117 registry+https://github.com/rust-lang/crates.io-index
 65 │ │ syn 3.0.10 registry+https://github.com/rust-lang/crates.io-index

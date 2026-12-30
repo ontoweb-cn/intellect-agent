@@ -65,7 +65,7 @@ frozen (module, name) pairs: 69
   intellect_constants:get_default_intellect_root  (v0.6.5, v0.6.6, v0.6.7, v0.6.8, v0.6.9, v0.7.0, v0.7.1, v0.7.2, v0.7.3, v0.7.4, v0.7.5)
   intellect_constants:get_intellect_home  (v0.6.5, v0.6.6, v0.6.7, v0.6.8, v0.6.9, v0.7.0, v0.7.1, v0.7.2, v0.7.3, v0.7.4, v0.7.5)
   intellect_constants:iter_named_agent_homes  (v0.7.0, v0.7.1, v0.7.2, v0.7.3, v0.7.4, v0.7.5)
-  plugins.memory.honcho.cli:sync_honcho_profiles_quiet  (v0.6.5, v0.6.6, v0.6.7, v0.6.8, v0.6.9, v0.7.0, v0.7.1, v0.7.2, v0.7.3, v0.7.4, v0.7.5)/Users/simon/workspace/intellect-agent/intellect_community_core/__init__.py:92: UserWarning: intellect_community_core: compiled extension version mismatch — extension reports '0.7.4' but the Python wrapper expects '0.7.5' (rust-core/Cargo.toml). Run `maturin develop --release -m rust-core/Cargo.toml` to rebuild.
+  plugins.memory.honcho.cli:sync_honcho_profiles_quiet  (v0.6.5, v0.6.6, v0.6.7, v0.6.8, v0.6.9, v0.7.0, v0.7.1, v0.7.2, v0.7.3, v0.7.4, v0.7.5)<HOME>/workspace/intellect-agent/intellect_community_core/__init__.py:92: UserWarning: intellect_community_core: compiled extension version mismatch — extension reports '0.7.4' but the Python wrapper expects '0.7.5' (rust-core/Cargo.toml). Run `maturin develop --release -m rust-core/Cargo.toml` to rebuild.
   warnings.warn(
 
   tools:lazy_deps  (v0.6.5, v0.6.6, v0.6.7, v0.6.8, v0.6.9, v0.7.0, v0.7.1, v0.7.2, v0.7.3, v0.7.4, v0.7.5)

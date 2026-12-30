@@ -1,0 +1,28 @@
+▶ running per-file parallel test suite via run_tests_parallel.py
+  (TZ=UTC LANG=C.UTF-8 PYTHONHASHSEED=0; clean env)
+Discovered 7 test files (0 tests) under ['tests/ci/test_updater_surface.py', 'tests/scripts/test_version_carriers.py', 'tests/scripts/test_release_gate.py', 'tests/gateway/test_control_socket_hardening.py', 'tests/gateway/test_control_socket.py', 'tests/gateway/test_control_socket_drain.py', 'tests/test_lint_config.py']; running with -j 16
+[  0.0% |     0/0 | ✓6 | ✗0] ✓ tests/test_lint_config.py (6✓, 1.9s)
+[  0.0% |     0/0 | ✓13 | ✗ 0] ✓ tests/ci/test_updater_surface.py (7✓, 2.2s)
+[  0.0% |     0/0 | ✓20 | ✗ 0] ✓ tests/gateway/test_control_socket_hardening.py (7✓, 6.9s)
+[  0.0% |     0/0 | ✓35 | ✗ 0] ✓ tests/scripts/test_version_carriers.py (15✓, 9.8s)
+[  0.0% |     0/0 | ✓45 | ✗ 0] ✓ tests/gateway/test_control_socket.py (10✓, 13.3s)
+[  0.0% |     0/0 | ✓78 | ✗ 0] ✓ tests/gateway/test_control_socket_drain.py (33✓, 19.5s)
+[  0.0% |     0/0 | ✓107 | ✗  0] ✓ tests/scripts/test_release_gate.py (29✓, 30.3s)
+
+=== Summary: 7 files, 107 tests passed, 0 failed (0% complete) in 30.3s (16 workers) ===
+  Durations cached to test_durations.json (7 files)
+
+=== Per-file subprocess time distribution ===
+  Files:   7
+  Total subprocess CPU-wall: 84.0s  (runner wall: 30.3s, parallelism: 16x)
+  P50: 9.83s  P90: 30.27s  P95: 30.27s  P99: 30.27s  Max: 30.27s
+  <1s: 0 files (0%)  <2s: 1 files (14%)
+  Top 10 slowest:
+     30.27s  tests/scripts/test_release_gate.py
+     19.49s  tests/gateway/test_control_socket_drain.py
+     13.33s  tests/gateway/test_control_socket.py
+      9.83s  tests/scripts/test_version_carriers.py
+      6.93s  tests/gateway/test_control_socket_hardening.py
+      2.24s  tests/ci/test_updater_surface.py
+      1.90s  tests/test_lint_config.py
+EXIT:0

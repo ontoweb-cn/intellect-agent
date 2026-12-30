@@ -364,7 +364,8 @@ python scripts/release_semver.py apply --bump patch   # rewrite all carriers
 #   … review, commit as ONE release commit, push to main …
 python scripts/release_semver.py claim --commit <sha>  # rc.<N>-vX.Y.Z tag, github only
 #   … release-gate.yml runs: tests (6 shards) + nix build + artifacts/smoke …
-#   … on full green, CI promotes: final vX.Y.Z tag + stable branch …
+#   … on full green, CI promotes: final vX.Y.Z tag + stable branch, and
+#     refreshes tests/fixtures/updater_surface.json on main for the new tag …
 python scripts/release_semver.py mirror --tag vX.Y.Z   # push final tag to gitee (local)
 python scripts/release_semver.py status / abandon --tag rc.1-v0.7.5
 ```
@@ -392,8 +393,12 @@ Invariants:
   moving any frozen module/name REQUIRES a compat shim — see the lazy
   `__getattr__` re-export of `DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT` in
   `intellect_constants.py` for the pattern. `tests/ci/test_updater_surface.py`
-  enforces it; regenerate the fixture only when deliberately changing the
-  support window (`scripts/audit_updater_surface.py --write`). Static AST
+  enforces it. The release-gate promote job refreshes the fixture on main
+  automatically after creating the final tag (`scripts/audit_updater_surface.py
+  --write`), because a new tag immediately enters the support window; run the
+  command manually if that step failed or after deliberately changing the
+  window rule. Tests CI fetches tags explicitly (`fetch-tags: true`) so the
+  support-window check never runs against a tagless checkout. Static AST
   audit cannot see dynamic imports (`importlib.import_module`) — grep for
   them manually before renaming anything on the update path.
 - The pip update path refuses to run upgrade commands when PyPI cannot

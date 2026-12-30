@@ -66,7 +66,7 @@
    Compiling rusqlite v0.43.0
    Compiling pyo3-macros v0.29.2
    Compiling serde_yaml v0.9.34+deprecated
-   Compiling intellect-community-core v0.7.5 (/Users/simon/workspace/intellect-agent/rust-core)
+   Compiling intellect-community-core v0.7.5 (<HOME>/workspace/intellect-agent/rust-core)
     Finished `test` profile [unoptimized + debuginfo] target(s) in 19.17s
      Running unittests src/lib.rs (target/debug/deps/intellect_community_core-fa2194ea3fb5da59)
 
