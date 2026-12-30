@@ -25,6 +25,7 @@ scripts/run_tests.sh tests/scripts tests/ci tests/intellect_cli/test_pip_update_
 - **verify-promotion 会把远端 v* 标签 force 拉到本地**：演练机上残留的 final 标签会让 status 把 rc 判成已决——判定语义是「有同一提交的 final tag 即已决」，权威复核永远先同步远端。
 - **环境**：`.venv` 必须 Python 3.12（`uv sync --frozen --extra all --python 3.12`）+ `cd rust-core && maturin develop --release` + `scripts/sync_rust_extension.sh`；uv index 用 aliyun（tuna 403）。
 - **克隆 E2E 的假失败**：临时克隆只有已提交内容——新脚本/测试/workflow 要手动覆盖进去；gate 静态测试在克隆里失败 = workflow 文件未带过去，不是回归。
+- **晋级后置步骤（v0.7.5 实例）**：final tag 生成后新 tag 进入 12 个月支持窗口，`tests/ci/test_updater_surface.py::test_fixture_covers_the_support_window` 会在 main 上失败；需 `scripts/audit_updater_surface.py --write` 刷新 `tests/fixtures/updater_surface.json` 并提交（详见 `post-release-ci-gates-memory.md`）。
 
 ## 未竟事项
 

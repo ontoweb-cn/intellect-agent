@@ -1,0 +1,7 @@
+ruff check gateway/control_socket.py tests/gateway/test_control_socket_hardening.py:
+All checks passed!
+RUFF_EXIT:0
+py_compile:
+py_compile OK
+git diff --check:
+OK

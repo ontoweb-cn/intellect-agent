@@ -1,0 +1,14 @@
+--- remote control_socket.py peer guard ---
+370:def _peer_allowed(conn: socket.socket) -> bool:
+371-    """Reject connections from a different UID; allow when unverifiable."""
+372-    uid = _peer_uid(conn)
+373-    if uid is None:
+374-        return True
+375-    getuid = getattr(os, "getuid", None)
+376-    if getuid is None:
+--- remote updater fixture v0.7.5 ---
+25:    "v0.7.5"
+--- remote Cargo.lock serde_json ---
+511:name = "serde_json"
+512-version = "1.0.157"
+513-source = "registry+https://github.com/rust-lang/crates.io-index"
