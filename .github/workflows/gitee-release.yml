@@ -409,7 +409,10 @@ jobs:
 
           # Download Python wheel and Rust wheel (x86_64 Linux)
           PY_WHL=$(echo "$ASSETS" | grep 'intellect_agent-.*-py3-none-any\.whl' | head -1) || PY_WHL=""
-          RS_WHL=$(echo "$ASSETS" | grep -E 'intellect_community_core-.*(x86_64|amd64).*(linux|manylinux)' | head -1) || RS_WHL=""
+          # The platform tag precedes the arch tag in real wheel names
+          # (e.g. ...-manylinux_2_34_x86_64.whl); also exclude the macOS
+          # universal wheel, whose filename also contains x86_64.
+          RS_WHL=$(echo "$ASSETS" | grep -E 'intellect_community_core-.*(manylinux|linux).*(x86_64|amd64).*\.whl' | head -1) || RS_WHL=""
 
           if [ -z "$PY_WHL" ] || [ -z "$RS_WHL" ]; then
             echo "ERROR: Could not find wheels in release assets"

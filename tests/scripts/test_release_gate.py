@@ -459,6 +459,34 @@ def test_gitee_release_supports_smoke_only_dispatch():
     assert "needs.publish-github-release.result" in smoke_if
 
 
+def test_gitee_release_smoke_asset_patterns_match_published_names():
+    """The post-release smoke grep patterns must match real asset filenames.
+
+    Regression: the Rust wheel pattern required arch-before-linux, so
+    ``intellect_community_core-...-manylinux_2_34_x86_64.whl`` never matched
+    and the smoke job failed with "Could not find wheels in release assets".
+    """
+    import re
+
+    wf = _load_workflow("gitee-release.yml")
+    steps = wf["jobs"]["smoke-test-release"]["steps"]
+    runs = "\n".join(
+        str(step.get("run", "")) for step in steps if isinstance(step, dict)
+    )
+    py_pat = r"intellect_agent-.*-py3-none-any\.whl"
+    rs_pat = r"intellect_community_core-.*(manylinux|linux).*(x86_64|amd64).*\.whl"
+    assert py_pat in runs
+    assert rs_pat in runs
+    assets = [
+        "intellect_agent-0.7.5-py3-none-any.whl",
+        "intellect_community_core-0.7.5-cp312-cp312-manylinux_2_34_x86_64.whl",
+        "intellect_community_core-0.7.5-cp312-cp312-manylinux_2_34_aarch64.whl",
+        "intellect_community_core-0.7.5-cp312-cp312-macosx_10_12_universal2.macosx_10_12_x86_64.macosx_11_0_arm64.whl",
+    ]
+    assert [a for a in assets if re.search(py_pat, a)] == [assets[0]]
+    assert [a for a in assets if re.search(rs_pat, a)] == [assets[1]]
+
+
 # ── review hardening (2026-12-12 findings Q-R-03/04/05) ─────────────────
 
 
