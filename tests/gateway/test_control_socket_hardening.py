@@ -99,8 +99,14 @@ def test_peer_uid_mismatch_is_rejected(tmp_path, monkeypatch):
         with _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM) as sock:
             sock.settimeout(1.5)
             sock.connect(str(server.path))
-            sock.sendall(b'{"op": "identify"}\n')
-            assert sock.recv(4096) == b""
+            try:
+                sock.sendall(b'{"op": "identify"}\n')
+                data = sock.recv(4096)
+            except (ConnectionResetError, BrokenPipeError):
+                # Linux returns RST when the server closes a connection with
+                # unread request bytes still queued; macOS returns EOF.
+                data = b""
+            assert data == b""
     finally:
         server.stop()
 

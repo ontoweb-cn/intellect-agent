@@ -149,6 +149,11 @@ DISCOVERY_SKIP_FILES = {
     "webui/quartz/_quartz/package-lock.json",  # vendored upstream lock, own versioning
     "scripts/version_carriers.py",  # this registry (comments may cite versions)
     "scripts/release_semver.py",  # the release tool itself
+    # Maintainer docs use the pending release as an example (e.g. v0.7.5).
+    "AGENTS.md",
+    "docs/release-chain-manual.md",
+    # Historical gate-1 drill note cites v0.7.4.
+    ".github/workflows/gitee-release.yml",
 }
 
 BINARY_SUFFIXES = {
