@@ -4,7 +4,7 @@ let
   src = ../ui-tui;
   npmDeps = pkgs.fetchNpmDeps {
     inherit src;
-    hash = "sha256-1XKrHwCrhoEsqnE8Zy5x7oxmeHyf5mgF9h4/YEX7L9c=";
+    hash = "sha256-4BjQ+LyqP75X4useTQU8TEtgKIErk2H0eUIT2HyEDXk=";
   };
 
   npm = intellectNpmLib.mkNpmPassthru { folder = "ui-tui"; attr = "tui"; pname = "intellect-tui"; };
