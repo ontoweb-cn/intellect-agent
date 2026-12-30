@@ -48,6 +48,7 @@
 - 门禁失败不晋级、不可豁免；重跑失败 job 不算豁免。真失败在 main 上修好后放弃当前认领、重新认领。
 - rc 标签不匹配任何发布流水线的触发模式，不会发布产物。
 - 宿主架构与 macOS runner：`gitee-release.yml` 的 `build-platform`（darwin）固定在 `macos-15`（arm64），因为独立发行包内的 venv 与 Node 运行时按 arm64 构建；`build-installers`（DMG 仅用 `hdiutil` 打包预构建产物）与 `smoke-test`（Intel 上验证 universal2 wheel 的 x86_64 slice，arm64 slice 由 arm64 上的 `build-platform` venv 导入验证）固定使用 `macos-15-intel`。GitHub 托管 macOS arm64 容量紧张时任务排队 15 分钟即被取消（annotation：`The job was not acquired by Runner of type hosted…`），这不是代码失败：按「重跑失败 job」规则 `gh run rerun <run-id> --failed` 重试即可（复用已成功产物）；只有 `build-platform` 仍依赖 arm64 runner。
+- 认领期间不要向 `main` 推送会修改 `.github/workflows/*` 的提交。Promote 用 `GITHUB_TOKEN` 在 claim 提交上创建 final tag；若此时 `main` 已包含更新的 workflow 文件，GitHub 会以 `refusing to allow a GitHub App to create or update workflow … without workflows permission` 拒绝该 tag 推送（v0.7.6 的 rc.1 即此场景：`bb17f91` 修改了 `gitee-release.yml`，而 rc.1 指向更旧的 `a35c384`）。这不是门禁失败：确认门禁全部通过后 `abandon` 当前认领，在新 `main` HEAD 上重新 `claim`（rc.2 指向 `bb17f91`，tag 树与 main 一致即成功）；纯文档或不改 workflow 的提交不受影响。
 - Docker 镜像补发（`docker-publish.yml` 的 `workflow_dispatch -f tag=vX.Y.Z`）、`gitee-release.yml` 实跑、Gitee Go 核验/开通、GitHub App / Docker Hub secrets 配置，见发布收尾手册 `docs/v075-release-completion-manual.md`。
 
 ## 5. 镜像最终版本到 Gitee
