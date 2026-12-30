@@ -9,6 +9,7 @@
 > 调研：[post-release-ci-gates-research.md](/Users/simon/workspace/intellect-agent/tests/e2e-tests/outline/post-release-ci-gates-research.md)
 > 项目记忆：[post-release-ci-gates-memory.md](/Users/simon/workspace/intellect-agent/tests/e2e-tests/outline/post-release-ci-gates-memory.md)
 > 证据目录：[results/post-release-ci-gates](/Users/simon/workspace/intellect-agent/tests/e2e-tests/results/post-release-ci-gates)
+> 评审整改（2026-12-30）：本报告的统计计数（23→20）与 D4 证据已在整改中修正/补充，处置见 [REPORT-post-release-ci-review-fixes-2026-12-30.md](/Users/simon/workspace/intellect-agent/tests/e2e-tests/reports/REPORT-post-release-ci-review-fixes-2026-12-30.md)。
 
 ## 1. 结论摘要
 
@@ -57,7 +58,7 @@
 | D（远端） | TC-PRCG-D1 Tests | **PASS** | run 52751007186 success；6 shards + rust/build-rust-ext/e2e/save-durations 全 success；[post-D1-tests.log](/Users/simon/workspace/intellect-agent/tests/e2e-tests/results/post-release-ci-gates/post-D1-tests.log) |
 | D | TC-PRCG-D2 Lint | **PASS** | run 52751007155 success；5/5 jobs（含 Windows footguns）；[post-D2-lint.log](/Users/simon/workspace/intellect-agent/tests/e2e-tests/results/post-release-ci-gates/post-D2-lint.log) |
 | D | TC-PRCG-D3 Rust CI | **PASS** | run 52751007215 success；5/5 jobs；[post-D3-rust-ci.log](/Users/simon/workspace/intellect-agent/tests/e2e-tests/results/post-release-ci-gates/post-D3-rust-ci.log) |
-| D | TC-PRCG-D4 仓库状态 | **PASS** | 本地/双远端 main 一致；`v0.7.5` tag 未变；[post-D4-git-state.log](/Users/simon/workspace/intellect-agent/tests/e2e-tests/results/post-release-ci-gates/post-D4-git-state.log) |
+| D | TC-PRCG-D4 仓库状态 | **PASS** | 本地/双远端 main 一致；`v0.7.5` tag 未变；历史快照 `post-D4-git-state.log`（`0dbad38` 时点）+ 评审整改后的最终干净快照 [post-D4-final-git-state.md](/Users/simon/workspace/intellect-agent/tests/e2e-tests/results/post-release-ci-gates/post-D4-final-git-state.md)（`20487e7` 时点） |
 | D | TC-PRCG-D5 其它 workflow 观察 | **记录（非 DoD）** | `Security Scan` success、`Docker Build and Publish` success；`Nix` 与 `CodeQL` 采样时未完成（见 §5 R6-7）；[post-D5-other-workflows.log](/Users/simon/workspace/intellect-agent/tests/e2e-tests/results/post-release-ci-gates/post-D5-other-workflows.log) |
 | 补充 | 证据日志提交（`785463d`）重跑 | **PASS** | `Tests` run [52752578722](https://github.com/ontoweb-cn/intellect-agent/actions/runs/52752578722) success（6m32s，6 shards + 辅助 jobs）；`Lint` run [52752578675](https://github.com/ontoweb-cn/intellect-agent/actions/runs/52752578675) success（35s）；不含 `rust-core/**` 变更故不触发 Rust CI |
 | 补充 | 报告/记忆收尾提交（`2b989c5`）重跑 | **PASS** | `Tests` run [52753831329](https://github.com/ontoweb-cn/intellect-agent/actions/runs/52753831329) success（6m40s，6 shards + 辅助 jobs）；`Lint` run [52753831336](https://github.com/ontoweb-cn/intellect-agent/actions/runs/52753831336) success（35s） |
@@ -127,7 +128,7 @@
 - 部署通道：`git push github main`（SSH）与 `git push origin main`（Gitee HTTPS）。
 - 生效真源：GitHub Actions 在 `main` 推送后真实触发并运行；以 `0dbad38` 上三个 workflow 的完整 job 状态为准（非仅本地）。
 - 部署后反查：从 GitHub API 读取 `785463d` 的远端文件内容，确认三处修复均已落到远端（见 [post-D6-remote-content-check.log](/Users/simon/workspace/intellect-agent/tests/e2e-tests/results/post-release-ci-gates/post-D6-remote-content-check.log)）。
-- Git 状态：本地 `main` 跟踪 `github/main`；双远端 main 与本地一致；`v0.7.5` tag 对象未变；工作区最终干净。
+- Git 状态：本地 `main` 跟踪 `github/main`；双远端 main 与本地一致；`v0.7.5` tag 对象未变；工作区最终干净（评审整改后在 `20487e7` 重采：[post-D4-final-git-state.md](/Users/simon/workspace/intellect-agent/tests/e2e-tests/results/post-release-ci-gates/post-D4-final-git-state.md)）。
 
 ## 5. 受限注记专节（R6）
 

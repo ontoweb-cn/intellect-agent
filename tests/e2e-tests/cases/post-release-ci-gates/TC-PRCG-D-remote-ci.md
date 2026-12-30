@@ -19,7 +19,8 @@
 - **TC-PRCG-D1 Tests**：run [52751007186](https://github.com/ontoweb-cn/intellect-agent/actions/runs/52751007186) — `completed / success`，6m43s；`rust`、`build-rust-ext`、`e2e`、`test (1)`–`test (6)`、`save-durations` 全部 success；`coverage` skipped。证据 `post-D1-tests.log`。
 - **TC-PRCG-D2 Lint**：run [52751007155](https://github.com/ontoweb-cn/intellect-agent/actions/runs/52751007155) — `completed / success`，34s；`Windows footguns (blocking)`、`ruff enforcement (blocking)`、`credential raw-read gate (MP-01)`、`uv lock freshness`、`ruff + ty diff` 全部 success。证据 `post-D2-lint.log`。
 - **TC-PRCG-D3 Rust CI**：run [52751007215](https://github.com/ontoweb-cn/intellect-agent/actions/runs/52751007215) — `completed / success`，3m21s；`rust-unit`、`rust-full`、`rust-python-verify`、`cargo-audit`、`cargo-deny` 全部 success。证据 `post-D3-rust-ci.log`。
-- **TC-PRCG-D4 仓库状态**：本地 HEAD、`github/main`、`origin/main` 均为 `0dbad38`；`v0.7.5` tag 对象 `15aadac` 指向 `a9c7355` 未变（双远端一致）。证据 `post-D4-git-state.log`。
+- **TC-PRCG-D4 仓库状态**：本地 HEAD、`github/main`、`origin/main` 均为 `0dbad38`；`v0.7.5` tag 对象 `15aadac` 指向 `a9c7355` 未变（双远端一致）。证据 `post-D4-git-state.log`（历史快照）。
+- **D4 最终干净状态（评审整改补充）**：在 `20487e7` 上重采，工作区 `git status --porcelain` 为空、双远端 main 一致、`v0.7.5` tag 未变；见 [post-D4-final-git-state.md](/Users/simon/workspace/intellect-agent/tests/e2e-tests/results/post-release-ci-gates/post-D4-final-git-state.md)。
 - **TC-PRCG-D5 其它 workflow（观察）**：`Security Scan` success（58s）、`Docker Build and Publish` success（7m7s）；`Nix` 采样时 queued、`CodeQL` in_progress（非本轮 DoD，后续如实记录）。证据 `post-D5-other-workflows.log`。
 - **证据日志提交 `785463d` 重跑（补充）**：`Tests` run [52752578722](https://github.com/ontoweb-cn/intellect-agent/actions/runs/52752578722) — `completed / success`（6m32s，6 shards + 辅助 jobs 全 success）；`Lint` run [52752578675](https://github.com/ontoweb-cn/intellect-agent/actions/runs/52752578675) — `completed / success`（35s）；无 `rust-core/**` 变更未触发 Rust CI。见 `post-D7-evidence-commit-ci.md`。
 - **报告/记忆回填提交 `2b989c5` 重跑（补充）**：`Tests` run [52753831329](https://github.com/ontoweb-cn/intellect-agent/actions/runs/52753831329) — `completed / success`（6m40s，6 shards + 辅助 jobs 全 success）；`Lint` run [52753831336](https://github.com/ontoweb-cn/intellect-agent/actions/runs/52753831336) — `completed / success`（35s）；无 `rust-core/**` 变更未触发 Rust CI。见 `post-D8-finalization-commit-ci.md`。
@@ -105,3 +106,5 @@
 | # | 操作（CLI） | 预期结果 | 证据 |
 |---|---|---|---|
 | 1 | `gh run list --commit <HEAD_SHA> --limit 20` | 记录 Nix、CodeQL、Security Scan、OSV-Scanner、Deploy Site 等状态；不将其结果混入 D1–D3 结论 | `post-D5-other-workflows.log` |
+
+> 回归修订日期：2026-12-30（评审整改）：D4 的「最终干净状态」证据改用 `post-D4-final-git-state.md`；`post-D4-git-state.log` 保留为 `0dbad38` 时点的历史快照（当时尚有未提交的交付文档），避免快照与“工作区干净”结论不一致。

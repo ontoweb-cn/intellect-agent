@@ -5,6 +5,7 @@
 > 基线：`main` = `766fc5f`；已发布 `v0.7.5`（tag/Release 未变）
 > 评审性质：**只读评审**。未修改生产代码、既有文档/日志，未改动 git 历史或远端状态；本报告为唯一新增文件。
 > 相关产物：[修复报告](/Users/simon/workspace/intellect-agent/tests/e2e-tests/reports/REPORT-post-release-ci-gates-2026-12-30.md)、[门禁手册](/Users/simon/workspace/intellect-agent/docs/post-release-ci-gates-manual.md)、[Spec](/Users/simon/workspace/intellect-agent/tests/e2e-tests/spec/post-release-ci-gates-spec.md)、[项目记忆](/Users/simon/workspace/intellect-agent/tests/e2e-tests/outline/post-release-ci-gates-memory.md)、[上一轮全量评审](/Users/simon/workspace/intellect-agent/tests/e2e-tests/reports/REVIEW-code-quality-security-2026-12-30.md)
+> **修复进展（2026-12-30 整改）**：P2-1、P2-2、P3-1、P3-2、P3-3、P3-4、P3-5 已修复；P2-3 已补代码注释/手册安全边界说明（运行语义不变，Windows 实机 ACL 验证保留）；P3-6 记录为既有接受风险。处置明细、验证结果与受限注记见 [REPORT-post-release-ci-review-fixes-2026-12-30.md](/Users/simon/workspace/intellect-agent/tests/e2e-tests/reports/REPORT-post-release-ci-review-fixes-2026-12-30.md)（整改提交 `20487e7`）。
 
 ## 1. 结论摘要
 

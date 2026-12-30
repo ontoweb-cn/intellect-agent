@@ -5,6 +5,7 @@
 - 报告：`tests/e2e-tests/reports/REPORT-post-release-ci-gates-2026-12-30.md`
 - 手册：`docs/post-release-ci-gates-manual.md`
 - 结果日志：`tests/e2e-tests/results/post-release-ci-gates/`
+- 评审整改（2026-12-30）：见 `tests/e2e-tests/reports/REPORT-post-release-ci-review-fixes-2026-12-30.md` 与 `tests/e2e-tests/outline/post-release-ci-review-fixes-memory.md`（Promote 自动刷新 fixture、Tests 显式抓 tags、日志脱敏等）。
 
 ## 复跑口令（一句话回归）
 
