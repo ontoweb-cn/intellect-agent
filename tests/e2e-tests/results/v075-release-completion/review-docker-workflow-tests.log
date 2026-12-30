@@ -1,0 +1,22 @@
+▶ running per-file parallel test suite via run_tests_parallel.py
+  (TZ=UTC LANG=C.UTF-8 PYTHONHASHSEED=0; clean env)
+Discovered 4 test files (0 tests) under ['tests/scripts/test_release_gate.py', 'tests/docker/test_dockerfile_context.py', 'tests/ci/test_updater_surface.py', 'tests/scripts/test_version_carriers.py']; running with -j 16
+[  0.0% |     0/0 | ✓11 | ✗ 0] ✓ tests/docker/test_dockerfile_context.py (11✓, 1.6s)
+[  0.0% |     0/0 | ✓18 | ✗ 0] ✓ tests/ci/test_updater_surface.py (7✓, 1.6s)
+[  0.0% |     0/0 | ✓33 | ✗ 0] ✓ tests/scripts/test_version_carriers.py (15✓, 6.9s)
+[  0.0% |     0/0 | ✓65 | ✗ 0] ✓ tests/scripts/test_release_gate.py (32✓, 22.1s)
+
+=== Summary: 4 files, 65 tests passed, 0 failed (0% complete) in 22.1s (16 workers) ===
+  Durations cached to test_durations.json (4 files)
+
+=== Per-file subprocess time distribution ===
+  Files:   4
+  Total subprocess CPU-wall: 32.3s  (runner wall: 22.1s, parallelism: 16x)
+  P50: 6.92s  P90: 22.14s  P95: 22.14s  P99: 22.14s  Max: 22.14s
+  <1s: 0 files (0%)  <2s: 2 files (50%)
+  Top 10 slowest:
+     22.14s  tests/scripts/test_release_gate.py
+      6.92s  tests/scripts/test_version_carriers.py
+      1.62s  tests/ci/test_updater_surface.py
+      1.61s  tests/docker/test_dockerfile_context.py
+EXIT:0

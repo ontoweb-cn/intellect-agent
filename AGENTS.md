@@ -406,6 +406,10 @@ Invariants:
   install-method users get `intellect update` as the recommended command,
   never a raw PyPI command.
 
+Post-release completion (Docker image backfill via `workflow_dispatch`,
+`gitee-release.yml` smoke re-runs, Gitee Go verification/enablement, and
+GitHub App / Docker Hub secrets): see `docs/v075-release-completion-manual.md`.
+
 ---
 
 ## Dependency Pinning Policy

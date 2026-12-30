@@ -1,0 +1,9 @@
+completed/failure https://github.com/ontoweb-cn/intellect-agent/actions/runs/52778752720
+Smoke test from GitHub Release | completed | failure
+Smoke test from GitHub Release	Download wheel from GitHub Release and verify	2026-12-30T15:17:44.7105367Z ^[[36;1mecho "Release assets:"^[[0m
+Smoke test from GitHub Release	Download wheel from GitHub Release and verify	2026-12-30T15:17:44.7108957Z ^[[36;1m  echo "ERROR: Could not find wheels in release assets"^[[0m
+Smoke test from GitHub Release	Download wheel from GitHub Release and verify	2026-12-30T15:17:44.7196008Z   GH_REPO: ontoweb-cn/intellect-agent
+Smoke test from GitHub Release	Download wheel from GitHub Release and verify	2026-12-30T15:17:45.5001910Z Release assets:
+Smoke test from GitHub Release	Download wheel from GitHub Release and verify	2026-12-30T15:17:45.5008015Z intellect_agent-0.7.5-py3-none-any.whl
+Smoke test from GitHub Release	Download wheel from GitHub Release and verify	2026-12-30T15:17:45.5010491Z intellect_community_core-0.7.5-cp312-cp312-manylinux_2_34_x86_64.whl
+Smoke test from GitHub Release	Download wheel from GitHub Release and verify	2026-12-30T15:17:45.5062644Z ERROR: Could not find wheels in release assets

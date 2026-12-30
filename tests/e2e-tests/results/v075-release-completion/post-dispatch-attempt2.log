@@ -1,0 +1,18 @@
+=== attempt 2 run 52772950036 ===
+completed/failure https://github.com/ontoweb-cn/intellect-agent/actions/runs/52772950036 2026-12-30T14:44:24Z -> 2026-12-30T15:00:30Z
+--- jobs ---
+Python sdist + wheel | completed | success
+Platform linux-aarch64 | completed | success
+Platform darwin-universal2 | completed | cancelled
+Platform linux-x86_64 | completed | success
+Platform windows-amd64 | completed | success
+Publish to GitHub Release (intermediate) | completed | skipped
+Installer ${{ matrix.platform }}-${{ matrix.arch }} | completed | skipped
+Smoke test from GitHub Release | completed | skipped
+Smoke test wheel | completed | skipped
+--- cancelled job annotation ---
+failure: The job was not acquired by Runner of type hosted even after multiple attempts
+notice: Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+--- tag after attempt 2 ---
+15aadac5a3327ff589be4a3375e55089c303a24c	refs/tags/v0.7.5
+a9c735526d38f45173aabf85e2498a62ffba83f1	refs/tags/v0.7.5^{}

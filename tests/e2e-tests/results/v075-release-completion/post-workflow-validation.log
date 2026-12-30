@@ -1,0 +1,23 @@
+=== YAML parse ===
+.github/workflows/docker-publish.yml jobs: 3
+.github/workflows/gitee-release.yml jobs: 6
+.github/workflows/release-gate.yml jobs: 4
+.github/workflows/tests.yml jobs: 6
+.github/workflows/docker-publish.yml run blocks: 11 bad: 0
+.github/workflows/gitee-release.yml run blocks: 11 bad: 0
+=== gh workflow view docker-publish (dispatch/backfill) ===
+4:  workflow_dispatch:
+7:        description: 'Existing release tag to backfill (e.g. vX.Y.Z); publishes :<tag> and :<version>'
+97:          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+99:              echo "::error::workflow_dispatch requires tag like vX.Y.Z (got: ${DISPATCH_TAG:-<empty>})"
+105:            if [ "${{ github.event_name }}" = "release" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ] || { [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; }; then
+106:              echo "should_push=true" >> "$GITHUB_OUTPUT"
+108:              echo "should_push=false" >> "$GITHUB_OUTPUT"
+112:            if [ "${{ github.event_name }}" = "release" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+113:              echo "::error::Docker Hub credentials (DOCKERHUB_USERNAME/DOCKERHUB_TOKEN) are required for ${{ github.event_name }} image publication."
+219:        if: steps.dockerhub.outputs.should_push == 'true'
+230:        if: steps.dockerhub.outputs.should_push == 'true'
+251:        if: steps.dockerhub.outputs.should_push == 'true'
+=== gh workflow view gitee-release (smoke_only + safe publish) ===
+=== git diff check ===
+OK

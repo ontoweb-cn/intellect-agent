@@ -1,0 +1,6 @@
+=== GH_REPO root cause check (from non-git cwd) ===
+--- without GH_REPO ---
+failed to run git: fatal: not a git repository (or any of the parent directories): .git
+
+--- with GH_REPO=ontoweb-cn/intellect-agent ---
+40

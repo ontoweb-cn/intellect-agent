@@ -1,0 +1,15 @@
+build-amd64	Check Docker Hub credentials	2026-12-30T14:26:33.3831480Z ##[notice]Docker Hub credentials are not configured; image push steps will be skipped.
+build-amd64	Build image (amd64, smoke test)	﻿2026-12-30T14:26:45.4747310Z ##[group]Run docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+build-amd64	Build image (amd64, smoke test)	2026-12-30T14:26:45.4747727Z with:
+build-amd64	Build image (amd64, smoke test)	2026-12-30T14:26:45.4747951Z   context: .
+build-amd64	Build image (amd64, smoke test)	2026-12-30T14:26:45.4748167Z   file: Dockerfile
+build-amd64	Build image (amd64, smoke test)	2026-12-30T14:26:45.4748410Z   load: true
+build-amd64	Build image (amd64, smoke test)	2026-12-30T14:26:45.4748645Z   platforms: linux/amd64
+build-amd64	Build image (amd64, smoke test)	2026-12-30T14:26:45.4748893Z   tags: ontoweb/intellect-agent:test
+build-amd64	Build image (amd64, smoke test)	2026-12-30T14:26:45.4749419Z   build-args: INTELLECT_GIT_SHA=030290a282b54f455b17a15fa409b845fc111e71
+build-amd64	Build image (amd64, smoke test)	INTELLECT_VERSION=0.7.5
+build-amd64	Build image (amd64, smoke test)	INTELLECT_RUST_VERSION=0.7.5
+build-amd64	Build image (amd64, smoke test)	INTELLECT_RELEASE_TAG=
+build-amd64	Build image (amd64, smoke test)	
+build-amd64	Build image (amd64, smoke test)	2026-12-30T14:26:45.4749962Z   cache-from: type=gha,scope=docker-amd64
+build-amd64	Build image (amd64, smoke test)	2026-12-30T14:26:45.4750254Z   cache-to: type=gha,mode=max,scope=docker-amd64

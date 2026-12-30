@@ -1,0 +1,18 @@
+=== code commits gates ===
+Tests: completed/success 2026-12-30T14:26:17Z -> 2026-12-30T14:32:42Z https://github.com/ontoweb-cn/intellect-agent/actions/runs/52769744605
+Lint (ruff + ty): completed/success 2026-12-30T14:26:17Z -> 2026-12-30T14:27:05Z https://github.com/ontoweb-cn/intellect-agent/actions/runs/52769744456
+Docker Build and Publish: completed/success 2026-12-30T14:26:17Z -> 2026-12-30T14:32:10Z https://github.com/ontoweb-cn/intellect-agent/actions/runs/52769744411
+Security Scan: completed/failure 2026-12-30T14:26:17Z -> 2026-12-30T14:27:48Z https://github.com/ontoweb-cn/intellect-agent/actions/runs/52769744407
+Lint (ruff + ty): completed/success 2026-12-30T15:16:20Z -> 2026-12-30T15:16:52Z https://github.com/ontoweb-cn/intellect-agent/actions/runs/52778705608
+Security Scan: completed/success 2026-12-30T15:16:20Z -> 2026-12-30T15:17:24Z https://github.com/ontoweb-cn/intellect-agent/actions/runs/52778705540
+Tests: completed/success 2026-12-30T15:19:55Z -> 2026-12-30T15:27:50Z https://github.com/ontoweb-cn/intellect-agent/actions/runs/52779353757
+Lint (ruff + ty): completed/success 2026-12-30T15:19:55Z -> 2026-12-30T15:20:32Z https://github.com/ontoweb-cn/intellect-agent/actions/runs/52779353679
+Security Scan: completed/success 2026-12-30T15:19:55Z -> 2026-12-30T15:20:53Z https://github.com/ontoweb-cn/intellect-agent/actions/runs/52779353861
+CodeQL: in_progress/ 2026-12-30T15:19:55Z -> 2026-12-30T15:20:05Z https://github.com/ontoweb-cn/intellect-agent/actions/runs/52779353807
+Nix: queued/ 2026-12-30T15:19:55Z -> 2026-12-30T15:19:56Z https://github.com/ontoweb-cn/intellect-agent/actions/runs/52779353706
+=== gitee-release runs ===
+completed/failure 2026-12-30T05:59:50Z -> 2026-12-30T06:31:31Z https://github.com/ontoweb-cn/intellect-agent/actions/runs/52691003642
+completed/failure 2026-12-30T14:26:29Z -> 2026-12-30T14:42:19Z https://github.com/ontoweb-cn/intellect-agent/actions/runs/52769779161
+completed/failure 2026-12-30T14:44:24Z -> 2026-12-30T15:17:35Z https://github.com/ontoweb-cn/intellect-agent/actions/runs/52772950036
+completed/failure 2026-12-30T15:16:36Z -> 2026-12-30T15:17:48Z https://github.com/ontoweb-cn/intellect-agent/actions/runs/52778752720
+completed/success 2026-12-30T15:20:03Z -> 2026-12-30T15:20:36Z https://github.com/ontoweb-cn/intellect-agent/actions/runs/52779377201

@@ -1,0 +1,6 @@
+CASE release: exit=0
+docker buildx imagetools create -t ontoweb/intellect-agent:v0.7.5 -t ontoweb/intellect-agent:0.7.5 ontoweb/intellect-agent@sha256:abc123
+CASE dispatch: exit=0
+docker buildx imagetools create -t ontoweb/intellect-agent:v0.7.5 -t ontoweb/intellect-agent:0.7.5 ontoweb/intellect-agent@sha256:abc123
+CASE push-main: exit=0
+docker buildx imagetools create -t ontoweb/intellect-agent:main -t ontoweb/intellect-agent:latest ontoweb/intellect-agent@sha256:abc123

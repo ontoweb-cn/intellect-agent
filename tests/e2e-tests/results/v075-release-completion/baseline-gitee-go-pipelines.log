@@ -1,0 +1,6 @@
+repo info: {'full_name': 'ontoweb/intellect-agent', 'private': False, 'permission': {'pull': True, 'push': True, 'admin': True}}
+ref=main: pipelines=[('branch-pipeline.yml', 'BranchPipeline', 'GIT_OPS'), ('master-pipeline.yml', 'MasterPipeline', 'GIT_OPS'), ('pr-pipeline.yml', 'PRPipeline', 'GIT_OPS')]
+ref=v0.7.5: pipelines=[('branch-pipeline.yml', 'BranchPipeline', 'GIT_OPS'), ('master-pipeline.yml', 'MasterPipeline', 'GIT_OPS'), ('pr-pipeline.yml', 'PRPipeline', 'GIT_OPS')]
+history release-linux.yml -> {"current": 0, "data": null, "pageSize": 0, "total": 0}
+history release-sync.yml -> {"current": 0, "data": null, "pageSize": 0, "total": 0}
+history branch-pipeline.yml -> {"current": 0, "data": null, "pageSize": 0, "total": 0}

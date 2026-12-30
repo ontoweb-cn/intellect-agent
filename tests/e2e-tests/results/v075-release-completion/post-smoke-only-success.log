@@ -1,0 +1,36 @@
+=== smoke-only run 52779377201 ===
+completed/success https://github.com/ontoweb-cn/intellect-agent/actions/runs/52779377201 2026-12-30T15:20:03Z -> 2026-12-30T15:20:36Z
+--- jobs ---
+Python sdist + wheel | completed | skipped
+Installer ${{ matrix.platform }}-${{ matrix.arch }} | completed | skipped
+Platform ${{ matrix.platform }}-${{ matrix.arch }} | completed | skipped
+Smoke test from GitHub Release | completed | success
+Publish to GitHub Release (intermediate) | completed | skipped
+Smoke test wheel | completed | skipped
+--- smoke job output (key lines) ---
+Smoke test from GitHub Release	Download wheel from GitHub Release and verify	2026-12-30T15:20:22.8184110Z ^[[36;1m  echo "ERROR: Cannot list release assets for $TAG"^[[0m
+Smoke test from GitHub Release	Download wheel from GitHub Release and verify	2026-12-30T15:20:22.8186089Z ^[[36;1mecho "Release assets:"^[[0m
+Smoke test from GitHub Release	Download wheel from GitHub Release and verify	2026-12-30T15:20:22.8195465Z ^[[36;1m  echo "ERROR: Could not find wheels in release assets"^[[0m
+Smoke test from GitHub Release	Download wheel from GitHub Release and verify	2026-12-30T15:20:22.8204470Z ^[[36;1m# Verify checksums^[[0m
+Smoke test from GitHub Release	Download wheel from GitHub Release and verify	2026-12-30T15:20:22.8206502Z ^[[36;1m  (cd /tmp/smoke-test && sha256sum -c SHA256SUMS --ignore-missing 2>&1 || echo "Some checksums skipped")^[[0m
+Smoke test from GitHub Release	Download wheel from GitHub Release and verify	2026-12-30T15:20:22.8212529Z ^[[36;1mpython -c "import intellect_community_core; print('Rust extension: OK')" || {^[[0m
+Smoke test from GitHub Release	Download wheel from GitHub Release and verify	2026-12-30T15:20:22.8213667Z ^[[36;1m  echo "ERROR: Rust extension import failed"^[[0m
+Smoke test from GitHub Release	Download wheel from GitHub Release and verify	2026-12-30T15:20:22.8217130Z ^[[36;1mecho "intellect-agent version: $INSTALLED_VER"^[[0m
+Smoke test from GitHub Release	Download wheel from GitHub Release and verify	2026-12-30T15:20:22.8217919Z ^[[36;1mecho "=== Post-release smoke test PASSED ==="^[[0m
+Smoke test from GitHub Release	Download wheel from GitHub Release and verify	2026-12-30T15:20:23.1396803Z   GH_REPO: ontoweb-cn/intellect-agent
+Smoke test from GitHub Release	Download wheel from GitHub Release and verify	2026-12-30T15:20:24.8677923Z Release assets:
+Smoke test from GitHub Release	Download wheel from GitHub Release and verify	2026-12-30T15:20:24.8685564Z intellect_agent-0.7.5-py3-none-any.whl
+Smoke test from GitHub Release	Download wheel from GitHub Release and verify	2026-12-30T15:20:24.8685882Z intellect_agent-0.7.5.tar.gz
+Smoke test from GitHub Release	Download wheel from GitHub Release and verify	2026-12-30T15:20:24.8687440Z intellect_community_core-0.7.5-cp312-cp312-manylinux_2_34_x86_64.whl
+Smoke test from GitHub Release	Download wheel from GitHub Release and verify	2026-12-30T15:20:24.8731341Z Downloading: intellect_agent-0.7.5-py3-none-any.whl
+Smoke test from GitHub Release	Download wheel from GitHub Release and verify	2026-12-30T15:20:25.7046738Z Downloading: intellect_community_core-0.7.5-cp312-cp312-manylinux_2_34_x86_64.whl
+Smoke test from GitHub Release	Download wheel from GitHub Release and verify	2026-12-30T15:20:27.0739204Z intellect_agent-0.7.5-py3-none-any.whl: OK
+Smoke test from GitHub Release	Download wheel from GitHub Release and verify	2026-12-30T15:20:27.0756093Z intellect_community_core-0.7.5-cp312-cp312-manylinux_2_34_x86_64.whl: OK
+Smoke test from GitHub Release	Download wheel from GitHub Release and verify	2026-12-30T15:20:33.9944348Z Rust extension: OK
+Smoke test from GitHub Release	Download wheel from GitHub Release and verify	2026-12-30T15:20:34.0503192Z intellect-agent version: 0.7.5
+Smoke test from GitHub Release	Download wheel from GitHub Release and verify	2026-12-30T15:20:34.0504042Z === Post-release smoke test PASSED ===
+--- tag refs after run ---
+15aadac5a3327ff589be4a3375e55089c303a24c	refs/tags/v0.7.5
+a9c735526d38f45173aabf85e2498a62ffba83f1	refs/tags/v0.7.5^{}
+--- release info ---
+v0.7.5 Intellect Agent v0.7.5 draft=false pre=false assets=40 published=2026-12-30T06:28:34Z https://github.com/ontoweb-cn/intellect-agent/releases/tag/v0.7.5
