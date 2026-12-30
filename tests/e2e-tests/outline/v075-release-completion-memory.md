@@ -50,6 +50,7 @@ curl -s 'https://hub.docker.com/v2/repositories/ontoweb/intellect-agent/tags?pag
 - `030290a`：Tests `52769744605` success（6m25s）；Lint `52769744456` success（48s）；Docker Build and Publish（main push）`52769744411` success（5m53s，merge skipped）；Security Scan `52769744407` failure（GitHub SARIF API rate limit，非代码问题）。
 - `037f166`：smoke-only dispatch 模式；Lint `52778705608` success；Tests 被 `c88957e` 并发取消。
 - `c88957e`：smoke Linux Rust wheel 正则修复；Lint `52779353679` success；Security Scan `52779353861` success；Tests `52779353757` success（7m55s，6 shards + 辅助 jobs）。
+- `a972954`（文档/证据提交）：Tests `52781380689` success（7m50s）；Lint `52781380587` success（35s）；Security Scan `52781380592` success；最终干净状态快照 `post-D4-final-git-state.md`。
 - `gitee-release` 全量构建 3 次（`52769779161`、`52772950036`、后者 `rerun --failed`）均因 GitHub hosted macOS arm64 runner 容量被取消（`The job was not acquired by Runner of type hosted...`），未走完 publish；期间 tag 始终 `15aadac` → `a9c7355`。
 - smoke-only：首次 `52778752720` 失败于 Rust wheel 正则（arch/linux 顺序）；修复后 `52779377201` **success**（33s），`Smoke test from GitHub Release` 通过（`Post-release smoke test PASSED`）。
 - 最终 tag 核对：`15aadac` → `a9c7355`；GitHub Release `v0.7.5` 非 draft/pre、40 assets、published `2026-12-30T06:28:34Z`。

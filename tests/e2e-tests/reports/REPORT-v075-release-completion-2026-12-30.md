@@ -21,7 +21,7 @@
 | 8 | Docker Hub 凭据 | 无 `DOCKERHUB_*`；本地 Docker keychain 也无 Docker Hub 凭据（仅 Aliyun/WUST）；未使用不相关凭据。Docker workflow 对 release/dispatch 缺凭据改为 fail-fast（main push 保持跳过+notice）。 | **阻塞**（R6-1） |
 | 9 | 晋级后自动刷新 updater fixture | 已在前批 `20487e7` 完成（release-gate Promote 自动 `audit_updater_surface.py --write` + 提交 + 静态测试 + 临时仓库模拟）；本批复核确认。 | **已完成** |
 
-- **代码修复提交**：`030290a`（`gitee-release` tag-preserving 发布 + Docker `workflow_dispatch`/fail-fast/版本校验 + 静态回归）；`037f166`（`gitee-release` smoke-only 验证模式）；`c88957e`（post-release smoke Linux Rust wheel 匹配正则修复 + 回归）。
+- **代码修复提交**：`030290a`（`gitee-release` tag-preserving 发布 + Docker `workflow_dispatch`/fail-fast/版本校验 + 静态回归）；`037f166`（`gitee-release` smoke-only 验证模式）；`c88957e`（post-release smoke Linux Rust wheel 匹配正则修复 + 回归）；`a972954`（九步文档/报告/证据）。
 - **执行运行时**：3 次全量 `gitee-release` 尝试（macOS runner 容量取消）+ smoke-only 验证 run `52779377201`（成功）。
 - **未执行/阻塞**：Docker 实际镜像推送（缺 secrets）、GitHub App secrets 配置、Gitee Go 开通与 Gitee Release 创建（需网页/维护者）。
 - **安全/完整性**：`v0.7.5` tag 对象、指向提交、`stable`、GitHub Release 均未被破坏（结果见 §4）。
@@ -115,6 +115,7 @@
 - `030290a` `Docker Build and Publish`（main push）`52769744411` **success**（5m53s）：`build-amd64`/`build-arm64` success、`merge` skipped；build 日志出现 `Docker Hub credentials are not configured; image push steps will be skipped.`，证明新 workflow 在缺凭据时仍能构建/测试并跳过推送，且未静默失败。证据 `post-docker-main-notice.log`、`post-ci-runs.log`。
 - `037f166`（smoke-only 模式）：Lint `52778705608` success；Tests `52778705593` 被后续提交 `c88957e` 并发取消（superseded）；Security Scan success。
 - `c88957e`（smoke 正则修复，最终代码提交）：Lint `52779353679` success（37s）；Security Scan `52779353861` success（58s）；Tests `52779353757` **success**（7m55s，6 shards + 辅助 jobs；run `52779353757`）；Nix/CodeQL 非门禁按触发规则运行。
+- `a972954`（文档/报告/证据提交）：Tests `52781380689` **success**（7m50s，6 shards + 辅助 jobs）；Lint `52781380587` **success**（35s）；Security Scan `52781380592` success。
 - `030290a` 的 `Security Scan` run `52769744407` 失败原因为 GitHub SARIF 上传 API rate limit（`API rate limit exceeded for installation`），与代码改动无关；后续 `c88957e` 已成功。
 - 其余非门禁 workflow（Nix/CodeQL 等）按各自触发规则运行，不作为本轮 DoD。
 
@@ -157,6 +158,7 @@
 - 步骤 1 调研（研究笔记）、步骤 2 手册、步骤 3 双向检视（大纲 §2）、步骤 4 大纲/用例、步骤 5 基线与缺陷/阻塞清单、Spec 批准门（用户预先授权）、步骤 6 修复 `030290a`、步骤 7 审查/构建/推送/dispatch、步骤 8 回归（本地 63 tests + 远端 run）、步骤 9 本报告/记忆/归档。
 - 三方一致：手册 §2/§3/§4/§5/§7 ↔ 用例 A/B/C/D ↔ 本报告 §4 实测结果与阻塞注记。
 - 未执行项全部以 R6 明确标注，无伪造通过；未触碰 `v0.7.5` tag/Release/stable 的预期指向。
+- 最终干净状态快照：[post-D4-final-git-state.md](/Users/simon/workspace/intellect-agent/tests/e2e-tests/results/v075-release-completion/post-D4-final-git-state.md)（`a972954` 时点；快照后的 md-only 收尾提交不改变代码树）。
 
 ## 8. 评审限制
 

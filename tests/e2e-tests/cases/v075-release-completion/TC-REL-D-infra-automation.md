@@ -73,3 +73,10 @@
 | 1 | `git status --porcelain`、本地与双远端 main refs、tag refs | 一致、干净、tag 未变 | `post-D4-final-git-state.md` |
 | 2 | GitHub Actions 本批代码提交门禁（Tests/Lint；如有 Rust 变更则 Rust CI） | 全 green | `post-ci-runs.log` |
 | 3 | 第 5 项 dispatch run | 全 job success，smoke 通过 | `post-dispatch-jobs.log` |
+
+## 执行记录（2026-12-30 回填）
+
+- 最终代码提交 `c88957e`：Tests `52779353757` success（7m55s）、Lint `52779353679` success（37s）、Security Scan `52779353861` success。
+- 文档/证据提交 `a972954`：Tests `52781380689` success（7m50s）、Lint `52781380587` success（35s）、Security Scan `52781380592` success；工作区干净、本地/GitHub/Gitee main 均为 `a972954`、`v0.7.5` tag 未变。
+- 证据快照：[post-D4-final-git-state.md](/Users/simon/workspace/intellect-agent/tests/e2e-tests/results/v075-release-completion/post-D4-final-git-state.md)。
+- 第 5 项实际结果：全量构建 3 次因 GitHub hosted macOS arm64 runner 容量被取消；改以 `smoke_only=true` run `52779377201` 验证 smoke 成功（详见 TC-REL-B 与报告 R6-4）。
