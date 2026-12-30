@@ -1,0 +1,95 @@
+# TC-PRCG-D：远端 CI 验收与仓库状态（GitHub Actions 真源）
+
+> 证据目录：`tests/e2e-tests/results/post-release-ci-gates/`（远端 run 状态与作业列表日志）
+> 前置依赖：F-01/F-02/F-03 三个提交已推送到 `github`（GitHub）与 `origin`（Gitee）
+> 隔离声明（R3/R5）：不修改 tag/Release/stable；不改仓库外配置；只读查询 GitHub Actions
+> 原生弹窗约定：无
+> R6 现状口径：远端 CI 为最终验收真源；本地通过仅作预检。非门禁 workflow（Nix/CodeQL/Security Scan/Deploy 等）只观察、不计入本轮 DoD
+
+## 组头说明
+
+- 测试对象：推送后的 `main` HEAD 触发的 `Tests`、`Lint (ruff + ty)`、`Rust CI` 三个 workflow
+- 关联手册：§6、§7
+- 实际 run id 与提交 sha 在执行时回填到结果报告与下方记录中
+- 证据命名：`post-D*.log`
+
+## TC-PRCG-D1：远端 Tests 全绿
+
+| 项 | 内容 |
+|---|---|
+| 目的 | 确认推送后的 main HEAD 上 Tests 6 个 shard 及辅助 jobs 全部成功 |
+| 前置条件 | 修复提交已推送到 GitHub main |
+| 测试数据 | 无 |
+| 优先级 | P0 |
+| 关联手册章节 | §6、§7 |
+| 证据文件 | `post-D1-tests.log` |
+
+| # | 操作（CLI） | 预期结果 | 证据 |
+|---|---|---|---|
+| 1 | `gh run list --workflow Tests --commit <HEAD_SHA> --limit 2` | 存在该 HEAD 的 Tests run | `post-D1-tests.log` |
+| 2 | `gh run view <RUN_ID> --json status,conclusion,jobs` | `status=completed conclusion=success`；`rust`、`build-rust-ext`、`e2e`、`test (1)`–`test (6)`、`save-durations` 全部 success；`coverage` skipped | `post-D1-tests.log` |
+
+## TC-PRCG-D2：远端 Lint 全绿
+
+| 项 | 内容 |
+|---|---|
+| 目的 | 确认 `Windows footguns (blocking)` 及其余 Lint 子项全部成功 |
+| 前置条件 | 修复提交已推送到 GitHub main |
+| 测试数据 | 无 |
+| 优先级 | P0 |
+| 关联手册章节 | §6、§7 |
+| 证据文件 | `post-D2-lint.log` |
+
+| # | 操作（CLI） | 预期结果 | 证据 |
+|---|---|---|---|
+| 1 | `gh run list --workflow "Lint (ruff + ty)" --commit <HEAD_SHA> --limit 2` | 存在该 HEAD 的 Lint run | `post-D2-lint.log` |
+| 2 | `gh run view <RUN_ID> --json status,conclusion,jobs` | `completed/success`；`Windows footguns (blocking)`、`ruff enforcement (blocking)`、`credential raw-read gate (MP-01)`、`uv lock freshness`、`ruff + ty diff` 均 success | `post-D2-lint.log` |
+
+## TC-PRCG-D3：远端 Rust CI 全绿
+
+| 项 | 内容 |
+|---|---|
+| 目的 | 确认依赖升级后 Rust 全链路通过（含 cargo-audit 与 cargo-deny） |
+| 前置条件 | `rust-core/Cargo.lock` 修复提交已推送到 GitHub main |
+| 测试数据 | 无 |
+| 优先级 | P0 |
+| 关联手册章节 | §6、§7 |
+| 证据文件 | `post-D3-rust-ci.log` |
+
+| # | 操作（CLI） | 预期结果 | 证据 |
+|---|---|---|---|
+| 1 | `gh run list --workflow "Rust CI" --commit <HEAD_SHA> --limit 2` | 存在该 HEAD 的 Rust CI run | `post-D3-rust-ci.log` |
+| 2 | `gh run view <RUN_ID> --json status,conclusion,jobs` | `completed/success`；`rust-unit`、`rust-full`、`rust-python-verify`、`cargo-audit`、`cargo-deny` 全部 success | `post-D3-rust-ci.log` |
+
+## TC-PRCG-D4：双远端同步、工作区干净、范围未越界
+
+| 项 | 内容 |
+|---|---|
+| 目的 | 确认变更已落到两个远端，且没有夹带无关改动 |
+| 前置条件 | 推送完成 |
+| 测试数据 | 无 |
+| 优先级 | P0 |
+| 关联手册章节 | §6、§7 |
+| 证据文件 | `post-D4-git-state.log` |
+
+| # | 操作（CLI） | 预期结果 | 证据 |
+|---|---|---|---|
+| 1 | `git status -sb` | `## main...github/main`，无未提交修改 | `post-D4-git-state.log` |
+| 2 | `git rev-parse HEAD`、`git ls-remote github refs/heads/main`、`git ls-remote origin refs/heads/main` | 三者一致（同一 HEAD sha） | `post-D4-git-state.log` |
+| 3 | `git diff --stat 3095fc0..HEAD` | 仅 F-01/F-02/F-03 代码修复与九步资产；无 Docker/Gitee/Release 等范围外改动 | `post-D4-git-state.log` |
+| 4 | `git ls-remote github refs/tags/v0.7.5 'refs/tags/v0.7.5^{}'`、`git ls-remote origin refs/tags/v0.7.5` | tag 对象与指向提交保持不变 | `post-D4-git-state.log` |
+
+## TC-PRCG-D5：非门禁 workflow 状态观察
+
+| 项 | 内容 |
+|---|---|
+| 目的 | 如实记录同一次推送触发的其它 workflow 状态，供后续跟进（不阻塞本轮 DoD） |
+| 前置条件 | 推送完成 |
+| 测试数据 | 无 |
+| 优先级 | P2 |
+| 关联手册章节 | §6 |
+| 证据文件 | `post-D5-other-workflows.log` |
+
+| # | 操作（CLI） | 预期结果 | 证据 |
+|---|---|---|---|
+| 1 | `gh run list --commit <HEAD_SHA> --limit 20` | 记录 Nix、CodeQL、Security Scan、OSV-Scanner、Deploy Site 等状态；不将其结果混入 D1–D3 结论 | `post-D5-other-workflows.log` |
