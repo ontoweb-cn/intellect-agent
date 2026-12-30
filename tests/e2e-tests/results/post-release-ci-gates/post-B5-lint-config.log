@@ -1,0 +1,18 @@
+▶ running per-file parallel test suite via run_tests_parallel.py
+  (TZ=UTC LANG=C.UTF-8 PYTHONHASHSEED=0; clean env)
+Discovered 1 test files (0 tests) under ['tests/test_lint_config.py']; running with -j 16
+[  0.0% |     0/0 | ✓6 | ✗0] ✓ tests/test_lint_config.py (6✓, 0.6s)
+
+=== Summary: 1 files, 6 tests passed, 0 failed (0% complete) in 0.6s (16 workers) ===
+  Durations cached to test_durations.json (1 files)
+
+=== Per-file subprocess time distribution ===
+  Files:   1
+  Total subprocess CPU-wall: 0.6s  (runner wall: 0.6s, parallelism: 16x)
+  P50: 0.55s  P90: 0.55s  P95: 0.55s  P99: 0.55s  Max: 0.55s
+  <1s: 1 files (100%)  <2s: 1 files (100%)
+  Top 10 slowest:
+      0.55s  tests/test_lint_config.py
+EXIT:0
+=== workflow unwrapped check ===
+259:        run: python scripts/check-windows-footguns.py --all

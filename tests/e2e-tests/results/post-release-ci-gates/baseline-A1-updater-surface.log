@@ -1,0 +1,94 @@
+▶ running per-file parallel test suite via run_tests_parallel.py
+  (TZ=UTC LANG=C.UTF-8 PYTHONHASHSEED=0; clean env)
+Discovered 1 test files (0 tests) under ['tests/ci/test_updater_surface.py']; running with -j 16
+[  0.0% |     0/0 | ✓6 | ✗1] ✗ tests/ci/test_updater_surface.py (6✓ 1✗, 0.5s)
+
+  ╔╍ Failed: tests/ci/test_updater_surface.py ╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍
+  ║ =================================== FAILURES ===================================
+  ║ ____________________ test_fixture_covers_the_support_window ____________________
+  ║ 
+  ║     def test_fixture_covers_the_support_window():
+  ║         expected = set(
+  ║             audit.support_window(
+  ║                 REPO_ROOT,
+  ║                 window_months=FIXTURE["rule"]["window_months"],
+  ║                 min_tags=FIXTURE["rule"]["min_tags"],
+  ║             )
+  ║         )
+  ║         recorded = set(FIXTURE["tags"])
+  ║         missing = expected - recorded
+  ║ >       assert not missing, (
+  ║             "release tags entered the support window but are not in the frozen "
+  ║             f"surface — regenerate via scripts/audit_updater_surface.py --write: {sorted(missing)}"
+  ║         )
+  ║ E       AssertionError: release tags entered the support window but are not in the frozen surface — regenerate via scripts/audit_updater_surface.py --write: ['v0.7.5']
+  ║ E       assert not {'v0.7.5'}
+  ║ 
+  ║ tests/ci/test_updater_surface.py:65: AssertionError
+  ║ =============================== warnings summary ===============================
+  ║ tests/ci/test_updater_surface.py::test_frozen_names_import_on_the_current_tree
+  ║   /Users/simon/workspace/intellect-agent/intellect_community_core/__init__.py:92: UserWarning: intellect_community_core: compiled extension version mismatch — extension reports '0.7.4' but the Python wrapper expects '0.7.5' (rust-core/Cargo.toml). Run `maturin develop --release -m rust-core/Cargo.toml` to rebuild.
+  ║     warnings.warn(
+  ║ 
+  ║ -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+  ║ =========================== short test summary info ============================
+  ║ FAILED tests/ci/test_updater_surface.py::test_fixture_covers_the_support_window
+  ║ 1 failed, 6 passed, 1 warning in 0.29s
+  ║
+  ║  Repro: python -m pytest tests/ci/test_updater_surface.py -q
+  ╚╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍
+
+
+=== Summary: 1 files, 6 tests passed, 1 failed (0% complete) in 0.5s (16 workers) ===
+  Durations cached to test_durations.json (1 files)
+
+=== Per-file subprocess time distribution ===
+  Files:   1
+  Total subprocess CPU-wall: 0.5s  (runner wall: 0.5s, parallelism: 16x)
+  P50: 0.51s  P90: 0.51s  P95: 0.51s  P99: 0.51s  Max: 0.51s
+  <1s: 1 files (100%)  <2s: 1 files (100%)
+  Top 10 slowest:
+      0.51s  tests/ci/test_updater_surface.py
+
+=== Failure output ===
+
+--- tests/ci/test_updater_surface.py ---
+/Users/simon/workspace/intellect-agent/.venv/lib/python3.12/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+..F....                                                                  [100%]
+=================================== FAILURES ===================================
+____________________ test_fixture_covers_the_support_window ____________________
+
+    def test_fixture_covers_the_support_window():
+        expected = set(
+            audit.support_window(
+                REPO_ROOT,
+                window_months=FIXTURE["rule"]["window_months"],
+                min_tags=FIXTURE["rule"]["min_tags"],
+            )
+        )
+        recorded = set(FIXTURE["tags"])
+        missing = expected - recorded
+>       assert not missing, (
+            "release tags entered the support window but are not in the frozen "
+            f"surface — regenerate via scripts/audit_updater_surface.py --write: {sorted(missing)}"
+        )
+E       AssertionError: release tags entered the support window but are not in the frozen surface — regenerate via scripts/audit_updater_surface.py --write: ['v0.7.5']
+E       assert not {'v0.7.5'}
+
+tests/ci/test_updater_surface.py:65: AssertionError
+=============================== warnings summary ===============================
+tests/ci/test_updater_surface.py::test_frozen_names_import_on_the_current_tree
+  /Users/simon/workspace/intellect-agent/intellect_community_core/__init__.py:92: UserWarning: intellect_community_core: compiled extension version mismatch — extension reports '0.7.4' but the Python wrapper expects '0.7.5' (rust-core/Cargo.toml). Run `maturin develop --release -m rust-core/Cargo.toml` to rebuild.
+    warnings.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/ci/test_updater_surface.py::test_fixture_covers_the_support_window
+1 failed, 6 passed, 1 warning in 0.29s
+
+=== 1 file with test failures (1 test failed) ===
+  tests/ci/test_updater_surface.py  (1 test failed)
+EXIT:1

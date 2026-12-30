@@ -1,0 +1,5 @@
+    Updating `rsproxy` index
+     Locking 1 package to latest compatible version
+    Updating serde_json v1.0.150 -> v1.0.157
+note: pass `--verbose` to see 46 unchanged dependencies behind latest
+EXIT:0

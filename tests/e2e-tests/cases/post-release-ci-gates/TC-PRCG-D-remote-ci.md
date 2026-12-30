@@ -13,6 +13,16 @@
 - 实际 run id 与提交 sha 在执行时回填到结果报告与下方记录中
 - 证据命名：`post-D*.log`
 
+## 执行记录（回填，2026-12-30 20:43 CST）
+
+- **代码+资产提交（被验收 HEAD）**：`0dbad38c5b8a164cb1af8f95b4f56cffbf43b43f`（`docs(delivery): add post-release CI gate nine-step artifacts`，其父提交依次为 `bd42565`/`8205065`/`f663d0f`）
+- **TC-PRCG-D1 Tests**：run [52751007186](https://github.com/ontoweb-cn/intellect-agent/actions/runs/52751007186) — `completed / success`，6m43s；`rust`、`build-rust-ext`、`e2e`、`test (1)`–`test (6)`、`save-durations` 全部 success；`coverage` skipped。证据 `post-D1-tests.log`。
+- **TC-PRCG-D2 Lint**：run [52751007155](https://github.com/ontoweb-cn/intellect-agent/actions/runs/52751007155) — `completed / success`，34s；`Windows footguns (blocking)`、`ruff enforcement (blocking)`、`credential raw-read gate (MP-01)`、`uv lock freshness`、`ruff + ty diff` 全部 success。证据 `post-D2-lint.log`。
+- **TC-PRCG-D3 Rust CI**：run [52751007215](https://github.com/ontoweb-cn/intellect-agent/actions/runs/52751007215) — `completed / success`，3m21s；`rust-unit`、`rust-full`、`rust-python-verify`、`cargo-audit`、`cargo-deny` 全部 success。证据 `post-D3-rust-ci.log`。
+- **TC-PRCG-D4 仓库状态**：本地 HEAD、`github/main`、`origin/main` 均为 `0dbad38`；`v0.7.5` tag 对象 `15aadac` 指向 `a9c7355` 未变（双远端一致）。证据 `post-D4-git-state.log`。
+- **TC-PRCG-D5 其它 workflow（观察）**：`Security Scan` success（58s）、`Docker Build and Publish` success（7m7s）；`Nix` 采样时 queued、`CodeQL` in_progress（非本轮 DoD，后续如实记录）。证据 `post-D5-other-workflows.log`。
+- **备注**：日志证据提交（仅 `tests/e2e-tests/results/**` 与 `.md`）推送后会因 `.log` 未命中 `paths-ignore` 再触发一次 `Tests`/`Lint`；该提交不改代码，最终报告记录其实际结果。`Rust CI` 仅在 `rust-core/**` 变化时触发，故其验收点固定为包含 `Cargo.lock` 的 `0dbad38`。
+
 ## TC-PRCG-D1：远端 Tests 全绿
 
 | 项 | 内容 |

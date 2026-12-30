@@ -1,0 +1,17 @@
+
+
+def _peer_allowed(conn: socket.socket) -> bool:
+    """Reject connections from a different UID; allow when unverifiable."""
+    uid = _peer_uid(conn)
+    if uid is None:
+        return True
+    try:
+        expected = os.getuid()
+    except Exception:
+        return True
+    if uid != expected:
+        logger.warning(
+            "Rejecting control socket connection from uid=%s (expected uid=%s)",
+            uid,
+            expected,
+        )

@@ -1,0 +1,34 @@
+HEAD: 0dbad38c5b8a164cb1af8f95b4f56cffbf43b43f
+github/main: 0dbad38c5b8a164cb1af8f95b4f56cffbf43b43f
+origin/main: 0dbad38c5b8a164cb1af8f95b4f56cffbf43b43f
+github v0.7.5 tag obj: 15aadac5a3327ff589be4a3375e55089c303a24c
+github v0.7.5 commit: a9c735526d38f45173aabf85e2498a62ffba83f1
+origin v0.7.5 tag obj: 15aadac5a3327ff589be4a3375e55089c303a24c
+--- status ---
+## main...github/main
+ M tests/e2e-tests/outline/release-chain-memory.md
+?? tests/e2e-tests/outline/post-release-ci-gates-memory.md
+--- log ---
+0dbad38 docs(delivery): add post-release CI gate nine-step artifacts
+bd42565 fix(rust): bump serde_json to 1.0.157 for RustSec advisories
+8205065 fix(lint): guard os.getuid in control socket peer check
+f663d0f fix(ci): refresh updater surface fixture for v0.7.5
+3095fc0 fix(ci): set GH_REPO for post-release asset smoke
+a9c7355 fix(nix): auto-refresh npm lockfile hashes
+--- diff stat 3095fc0..HEAD ---
+ docs/post-release-ci-gates-manual.md               | 194 ++++++
+ gateway/control_socket.py                          |   6 +-
+ rust-core/Cargo.lock                               |   4 +-
+ .../TC-PRCG-A-updater-surface.md                   |  83 +++
+ .../TC-PRCG-B-windows-footguns.md                  |  98 +++
+ .../post-release-ci-gates/TC-PRCG-C-rust-audit.md  | 112 ++++
+ .../post-release-ci-gates/TC-PRCG-D-remote-ci.md   |  95 +++
+ .../outline/post-release-ci-gates-research.md      | 111 ++++
+ tests/e2e-tests/outline/post-release-ci-gates.md   | 132 ++++
+ .../post-release-ci-gates/post-A2-fixture.diff     | 698 +++++++++++++++++++++
+ .../post-B2-footguns-diff.diff                     |  18 +
+ .../post-release-ci-gates/post-C2-Cargo.lock.diff  |  16 +
+ tests/e2e-tests/spec/post-release-ci-gates-spec.md | 118 ++++
+ tests/fixtures/updater_surface.json                | 218 +++++--
+ tests/gateway/test_control_socket_hardening.py     |   8 +-
+ 15 files changed, 1839 insertions(+), 72 deletions(-)

@@ -1,0 +1,5 @@
+511:name = "serde_json"
+512-version = "1.0.150"
+513-source = "registry+https://github.com/rust-lang/crates.io-index"
+serde_json v1.0.150
+└── intellect-community-core v0.7.5 (/Users/simon/workspace/intellect-agent/rust-core)

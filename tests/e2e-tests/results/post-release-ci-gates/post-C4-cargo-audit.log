@@ -1,0 +1,13 @@
+      Loaded 1711 security advisories (from /Users/simon/.cargo/advisory-dbs/advisory-db-3157b0e258782691)
+    Scanning Cargo.lock for vulnerabilities (77 crate dependencies)
+Crate:     unsafe-libyaml
+Version:   0.2.11
+Warning:   unmaintained
+Title:     unsafe-libyaml is unmaintained
+Date:      2024-03-25
+ID:        RUSTSEC-2024-0449
+URL:       https://rustsec.org/advisories/RUSTSEC-2024-0449
+Solution:  No fixed upgrade is available!
+
+warning: 1 allowed warning found
+EXIT:0

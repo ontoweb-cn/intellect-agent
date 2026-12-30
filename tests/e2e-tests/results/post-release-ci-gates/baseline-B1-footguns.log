@@ -1,0 +1,10 @@
+
+✗ 1 Windows footgun(s) found across 744 file(s) scanned.
+  If an individual match is a false positive or intentionally platform-gated, suppress it with `# windows-footgun: ok` on the same line.
+  Run with --list to see all rules.
+gateway/control_socket.py:376: [bare os.getuid / os.geteuid / os.getgid]
+    expected = os.getuid()
+    — os.getuid / os.geteuid / os.getgid do not exist on Windows and raise AttributeError at import time if referenced.
+    Fix: Use getpass.getuser() for the username, or gate with hasattr(os, 'getuid').
+
+EXIT:1

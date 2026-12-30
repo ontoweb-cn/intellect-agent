@@ -1,0 +1,6 @@
+tags: ['v0.6.5', 'v0.6.6', 'v0.6.7', 'v0.6.8', 'v0.6.9', 'v0.7.0', 'v0.7.1', 'v0.7.2', 'v0.7.3', 'v0.7.4', 'v0.7.5']
+tag count: 11
+rule: {'window_months': 12, 'min_tags': 3, 'entry_functions': ['cmd_update', '_cmd_update_impl', '_cmd_update_check', '_cmd_update_pip', '_update_via_zip'], 'call_graph': 'transitive same-file closure (plain Name calls only)'}
+entries: 69
+has v0.7.5: True
+v0.7.5 entries: 69

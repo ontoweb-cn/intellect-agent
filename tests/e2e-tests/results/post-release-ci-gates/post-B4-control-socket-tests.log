@@ -1,0 +1,20 @@
+▶ running per-file parallel test suite via run_tests_parallel.py
+  (TZ=UTC LANG=C.UTF-8 PYTHONHASHSEED=0; clean env)
+Discovered 3 test files (0 tests) under ['tests/gateway/test_control_socket_hardening.py', 'tests/gateway/test_control_socket.py', 'tests/gateway/test_control_socket_drain.py']; running with -j 16
+[  0.0% |     0/0 | ✓6 | ✗0] ✓ tests/gateway/test_control_socket_hardening.py (6✓, 5.7s)
+[  0.0% |     0/0 | ✓16 | ✗ 0] ✓ tests/gateway/test_control_socket.py (10✓, 12.2s)
+[  0.0% |     0/0 | ✓49 | ✗ 0] ✓ tests/gateway/test_control_socket_drain.py (33✓, 17.1s)
+
+=== Summary: 3 files, 49 tests passed, 0 failed (0% complete) in 17.1s (16 workers) ===
+  Durations cached to test_durations.json (3 files)
+
+=== Per-file subprocess time distribution ===
+  Files:   3
+  Total subprocess CPU-wall: 35.0s  (runner wall: 17.1s, parallelism: 16x)
+  P50: 12.22s  P90: 17.10s  P95: 17.10s  P99: 17.10s  Max: 17.10s
+  <1s: 0 files (0%)  <2s: 0 files (0%)
+  Top 10 slowest:
+     17.10s  tests/gateway/test_control_socket_drain.py
+     12.22s  tests/gateway/test_control_socket.py
+      5.68s  tests/gateway/test_control_socket_hardening.py
+EXIT:0
