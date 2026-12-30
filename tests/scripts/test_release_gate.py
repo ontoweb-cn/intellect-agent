@@ -487,6 +487,28 @@ def test_gitee_release_smoke_asset_patterns_match_published_names():
     assert [a for a in assets if re.search(rs_pat, a)] == [assets[1]]
 
 
+def test_gitee_release_darwin_runner_fallbacks():
+    """Arch-agnostic darwin jobs use macos-15-intel; the bundle build stays arm64.
+
+    GitHub-hosted macOS arm64 capacity is frequently exhausted over long
+    windows (queued jobs are cancelled after 15 minutes). The DMG installer
+    only packages the prebuilt bundle with hdiutil, and wheel smoke on Intel
+    covers the x86_64 slice while the arm64 slice is import-verified by
+    build-platform's bundle venv. build-platform itself must stay on arm64
+    because the standalone bundle's venv and Node runtime are arm64.
+    """
+    wf = _load_workflow("gitee-release.yml")
+    jobs = wf["jobs"]
+
+    def _darwin_runners(job: str) -> list[str]:
+        include = jobs[job]["strategy"]["matrix"]["include"]
+        return [row["runner"] for row in include if row.get("platform") == "darwin"]
+
+    assert _darwin_runners("build-platform") == ["macos-15"]
+    assert _darwin_runners("build-installers") == ["macos-15-intel"]
+    assert _darwin_runners("smoke-test") == ["macos-15-intel"]
+
+
 # ── review hardening (2026-12-12 findings Q-R-03/04/05) ─────────────────
 
 

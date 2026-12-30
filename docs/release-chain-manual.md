@@ -47,6 +47,7 @@
 - 晋级创建 final tag 后，同一 Promote job 会立即在 main 上运行 `python scripts/audit_updater_surface.py --write` 并自动提交 `tests/fixtures/updater_surface.json`（新 tag 已进入更新器支持窗口）；若该步失败，Promote 会报错，需在 main 上手工执行并推送。
 - 门禁失败不晋级、不可豁免；重跑失败 job 不算豁免。真失败在 main 上修好后放弃当前认领、重新认领。
 - rc 标签不匹配任何发布流水线的触发模式，不会发布产物。
+- 宿主架构与 macOS runner：`gitee-release.yml` 的 `build-platform`（darwin）固定在 `macos-15`（arm64），因为独立发行包内的 venv 与 Node 运行时按 arm64 构建；`build-installers`（DMG 仅用 `hdiutil` 打包预构建产物）与 `smoke-test`（Intel 上验证 universal2 wheel 的 x86_64 slice，arm64 slice 由 arm64 上的 `build-platform` venv 导入验证）固定使用 `macos-15-intel`。GitHub 托管 macOS arm64 容量紧张时任务排队 15 分钟即被取消（annotation：`The job was not acquired by Runner of type hosted…`），这不是代码失败：按「重跑失败 job」规则 `gh run rerun <run-id> --failed` 重试即可（复用已成功产物）；只有 `build-platform` 仍依赖 arm64 runner。
 - Docker 镜像补发（`docker-publish.yml` 的 `workflow_dispatch -f tag=vX.Y.Z`）、`gitee-release.yml` 实跑、Gitee Go 核验/开通、GitHub App / Docker Hub secrets 配置，见发布收尾手册 `docs/v075-release-completion-manual.md`。
 
 ## 5. 镜像最终版本到 Gitee

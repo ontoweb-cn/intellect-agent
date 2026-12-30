@@ -103,6 +103,9 @@ jobs:
           - runner: ubuntu-24.04-arm
             platform: linux
             arch: aarch64
+          # Keep the darwin build on arm64: the standalone bundle's venv and
+          # bundled Node.js runtime are arm64 (see build-standalone-bundle.sh),
+          # so building on Intel would publish a mixed-arch bundle.
           - runner: macos-15
             platform: darwin
             arch: universal2
@@ -173,7 +176,11 @@ jobs:
           - runner: ubuntu-24.04-arm
             platform: linux
             arch: aarch64
-          - runner: macos-15
+          # DMG packaging only runs hdiutil over the prebuilt bundle; it is
+          # host-arch independent. Prefer the legacy Intel pool here because
+          # GitHub-hosted macOS arm64 capacity is frequently exhausted and
+          # cancels queued jobs after 15 minutes.
+          - runner: macos-15-intel
             platform: darwin
             arch: universal2
           - runner: windows-latest
@@ -307,7 +314,11 @@ jobs:
         include:
           - runner: ubuntu-22.04
             platform: linux
-          - runner: macos-15
+          # Installing the universal2 wheel here exercises the x86_64 slice;
+          # build-platform (still on arm64) verifies the arm64 slice inside
+          # the bundle venv. Using the Intel pool avoids a second arm64 runner
+          # acquisition, which is the capacity-constrained step.
+          - runner: macos-15-intel
             platform: darwin
           - runner: windows-latest
             platform: windows
