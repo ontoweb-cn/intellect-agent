@@ -358,6 +358,10 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          # No checkout in this job; without GH_REPO the gh CLI cannot
+          # resolve the repository from a working tree and every asset
+          # listing attempt fails with "not a git repository".
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           TAG="${{ env.RELEASE_TAG }}"
