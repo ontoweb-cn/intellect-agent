@@ -38,6 +38,7 @@ git checkout -- test_durations.json
 
 - `0dbad38`（代码+文档+diff 资产）：Tests run `52751007186` success（6m43s，6 shards + 辅助 jobs）；Lint run `52751007155` success（34s，5/5）；Rust CI run `52751007215` success（3m21s，5/5，含 `rust-full`/`rust-python-verify`）。
 - `785463d`（仅跟踪 `.log` 证据 + 用例回填）：Tests run `52752578722` success；Lint run `52752578675` success；无 `rust-core/**` 变更未触发 Rust CI。
+- `2b989c5`（报告/记忆 + 两份 `.log` 证据回填）：Tests run `52753831329` success（6m40s）；Lint run `52753831336` success（35s）；无 `rust-core/**` 变更未触发 Rust CI。
 - 远端内容反查（`785463d`）：`gh api` 拉取的三处修复均与本地一致（`post-D6-remote-content-check.log`）。
 - 最终收尾提交仅改 `.md`（报告/记忆/用例回填），命中 Tests/Lint 的 `paths-ignore` 与 Rust CI 的 path filter，不再触发三门禁；Rust CI 验收点固定为包含 `Cargo.lock` 的 `0dbad38`。
 

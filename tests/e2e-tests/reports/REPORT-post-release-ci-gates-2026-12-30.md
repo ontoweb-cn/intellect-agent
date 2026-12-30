@@ -20,7 +20,7 @@
 
 - **总体判断**：三项门禁缺陷全部修复并在远端 `main` 转绿；改动范围严格限定为 1 个 fixture、1 处 Python 守卫（+1 回归测试）、1 个 lockfile 包版本升级，以及九步交付文档/证据；未触碰版本号、tag、Release、stable、Docker/Gitee 产物。
 - **最终仓库状态**：本地 `main` = `github/main` = `origin/main`；工作区干净；`v0.7.5` tag 对象（`15aadac` → `a9c7355`）未变。
-- **提交链**（自 `3095fc0` 起）：`f663d0f` → `8205065` → `bd42565` → `0dbad38` → `785463d` → 最终收尾提交（仅 `.md`：报告/记忆/用例回填；由 `git log -1` 查看）。
+- **提交链**（自 `3095fc0` 起）：`f663d0f` → `8205065` → `bd42565` → `0dbad38` → `785463d` → `2b989c5` → 最终收尾提交（仅 `.md`：报告/记忆/用例回填；由 `git log -1` 查看）。
 
 ### 1.1 关键数据（修复前后对比）
 
@@ -59,9 +59,10 @@
 | D | TC-PRCG-D3 Rust CI | **PASS** | run 52751007215 success；5/5 jobs；[post-D3-rust-ci.log](/Users/simon/workspace/intellect-agent/tests/e2e-tests/results/post-release-ci-gates/post-D3-rust-ci.log) |
 | D | TC-PRCG-D4 仓库状态 | **PASS** | 本地/双远端 main 一致；`v0.7.5` tag 未变；[post-D4-git-state.log](/Users/simon/workspace/intellect-agent/tests/e2e-tests/results/post-release-ci-gates/post-D4-git-state.log) |
 | D | TC-PRCG-D5 其它 workflow 观察 | **记录（非 DoD）** | `Security Scan` success、`Docker Build and Publish` success；`Nix` 与 `CodeQL` 采样时未完成（见 §5 R6-7）；[post-D5-other-workflows.log](/Users/simon/workspace/intellect-agent/tests/e2e-tests/results/post-release-ci-gates/post-D5-other-workflows.log) |
-| 补充 | 证据日志提交（`785463d`）重跑 | **PASS** | `Tests` run [52752578722](https://github.com/ontoweb-cn/intellect-agent/actions/runs/52752578722) success（6m+，6 shards + 辅助 jobs）；`Lint` run [52752578675](https://github.com/ontoweb-cn/intellect-agent/actions/runs/52752578675) success；不含 `rust-core/**` 变更故不触发 Rust CI |
+| 补充 | 证据日志提交（`785463d`）重跑 | **PASS** | `Tests` run [52752578722](https://github.com/ontoweb-cn/intellect-agent/actions/runs/52752578722) success（6m32s，6 shards + 辅助 jobs）；`Lint` run [52752578675](https://github.com/ontoweb-cn/intellect-agent/actions/runs/52752578675) success（35s）；不含 `rust-core/**` 变更故不触发 Rust CI |
+| 补充 | 报告/记忆收尾提交（`2b989c5`）重跑 | **PASS** | `Tests` run [52753831329](https://github.com/ontoweb-cn/intellect-agent/actions/runs/52753831329) success（6m40s，6 shards + 辅助 jobs）；`Lint` run [52753831336](https://github.com/ontoweb-cn/intellect-agent/actions/runs/52753831336) success（35s） |
 
-**统计**：共 23 条用例/检查项（A 4、B 5、C 6、D 5，补充 1 组记录），基线预期失败 3 条（A1/B1/C1），修复后目标项全部通过；无未解释失败。
+**统计**：共 23 条用例/检查项（A 4、B 5、C 6、D 5）+ 2 组补充重跑记录（`785463d`、`2b989c5`，均因新增 `.log` 文件触发 Tests/Lint 并全绿）；最终 md-only 收尾不触发三门禁。基线预期失败 3 条（A1/B1/C1），修复后目标项全部通过；无未解释失败。
 
 ## 3. 交付物清单
 
@@ -94,10 +95,12 @@
 | `bd42565` | fix(rust): bump serde_json to 1.0.157 for RustSec advisories | 同上 |
 | `0dbad38` | docs(delivery): add post-release CI gate nine-step artifacts | 同上；**三项门禁验收 HEAD** |
 | `785463d` | test(delivery): track post-release CI gate evidence logs | 同上 |
+| `2b989c5` | docs(delivery): finalize post-release CI gate report and memory | 同上；含 `.log` 证据回填，触发 Tests/Lint 并全绿 |
 | 最终收尾 | docs(delivery): finalize report and memory（仅 `.md`） | 同上；不触发 Tests/Lint/Rust CI |
 
 - 远端 run（`0dbad38`）：Tests `52751007186`、Lint `52751007155`、Rust CI `52751007215`（均 `completed/success`）。
 - 远端 run（`785463d`，证据日志提交）：Tests `52752578722`、Lint `52752578675`（均 `completed/success`；无 `rust-core/**` 变更故不触发 Rust CI；其代码树与 `0dbad38` 相同）。
+- 远端 run（`2b989c5`，报告/记忆/日志回填）：Tests `52753831329` success（6m40s）、Lint `52753831336` success（35s）；无 `rust-core/**` 变更未触发 Rust CI。
 - 远端内容反查（`785463d`）：`gh api` 拉取远端 `gateway/control_socket.py` 含 `getattr(os, "getuid", None)`；`updater_surface.json` 含 `v0.7.5`；`Cargo.lock` `serde_json 1.0.157`；见 [post-D6-remote-content-check.log](/Users/simon/workspace/intellect-agent/tests/e2e-tests/results/post-release-ci-gates/post-D6-remote-content-check.log)。
 
 ## 4. 步骤 7：审查、构建与部署记录
@@ -137,7 +140,7 @@
 | **R6-5** | 手册初稿 §9 写入当前版本字面量触发版本载体 discovery；`--write` 的 current-tree 检查在写模式不改变退出码 | 已按步骤 3 差异 D-01/D-02 修订手册；`unknown: []`、`test_version_carriers.py` 通过；冻结面导入拦截由测试承担 |
 | **R6-6** | 推送 GitHub 首次出现 `Connection closed by 20.205.243.160 port 443`；`gh` API 偶发 EOF | 重试后成功；未重写历史、未强推；远端最终以 `git ls-remote` 核对一致 |
 | **R6-7** | 非门禁 workflow：采样时 `Nix` queued、`CodeQL` in_progress；`Security Scan`、`Docker Build and Publish` success | 不纳入本轮 DoD；测试/审查范围外，未据此调整结论 |
-| **R6-8** | 路径过滤：`Tests`/`Lint` 忽略 `**/*.md` 与 `docs/**`；`Rust CI` 仅 `rust-core/**` 或 workflow 触发 | 代码+证据日志提交 `785463d` 触发 Tests/Lint 重跑；最终收尾提交仅改 `.md`，不再触发三门禁；Rust CI 验收点固定在包含 `Cargo.lock` 的 `0dbad38` |
+| **R6-8** | 路径过滤：`Tests`/`Lint` 忽略 `**/*.md` 与 `docs/**`；`Rust CI` 仅 `rust-core/**` 或 workflow 触发 | 代码+证据日志提交 `0dbad38`、`785463d`、`2b989c5` 均触发 Tests/Lint 并全绿；最终收尾提交仅改 `.md`，不再触发三门禁；Rust CI 验收点固定在包含 `Cargo.lock` 的 `0dbad38`（其后的提交均未改 `rust-core/**`） |
 | **R6-9** | 证据 `.log` 被仓库 `.gitignore` 的 `*.log` 忽略 | 按先例 `git add -f` 强制跟踪（`785463d`）；`.diff` 正常跟踪 |
 
 ## 6. 遗留建议（不阻塞本轮）
