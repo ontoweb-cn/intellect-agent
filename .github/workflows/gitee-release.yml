@@ -16,6 +16,11 @@ on:
         description: 'Existing release tag (e.g. v0.6.4 or v2026.6.16)'
         required: true
         type: string
+      smoke_only:
+        description: 'Skip builds/publish and run only Smoke test from GitHub Release against existing assets'
+        required: false
+        type: string
+        default: 'false'
   # Reusable: release-gate.yml calls this for the artifact lane with
   # publish=false — build + artifact smoke only, no GitHub Release.
   workflow_call:
@@ -52,6 +57,7 @@ jobs:
     name: Python sdist + wheel
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    if: inputs.smoke_only != 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -205,7 +211,7 @@ jobs:
     timeout-minutes: 20
     # Publish everywhere EXCEPT the gate's artifact lane: strict string
     # compare — see the input comment for why event_name cannot be used.
-    if: inputs.publish != 'false'
+    if: inputs.publish != 'false' && inputs.smoke_only != 'true'
     permissions:
       contents: write  # needed for gh release create + upload assets
     steps:
@@ -355,8 +361,11 @@ jobs:
   smoke-test-release:
     name: Smoke test from GitHub Release
     needs: publish-github-release
-    # Only meaningful after a real publish — same strict-string gate.
-    if: inputs.publish != 'false'
+    # Only meaningful after a real publish — same strict-string gate. The
+    # smoke_only dispatch mode intentionally skips builds/publish and runs this
+    # job against already-published assets (post-release verification without
+    # rebuilding, e.g. when a macOS runner is capacity-constrained).
+    if: ${{ !cancelled() && inputs.publish != 'false' && (inputs.smoke_only == 'true' || needs.publish-github-release.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

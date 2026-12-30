@@ -442,6 +442,23 @@ def test_gitee_release_publish_updates_in_place_without_moving_tag():
     assert "--verify-tag" in runs
 
 
+def test_gitee_release_supports_smoke_only_dispatch():
+    """Post-release smoke can be verified against existing assets without
+    rebuilding the full matrix (useful when a hosted macOS runner is slow or
+    unavailable); smoke_only must skip builds/publish but still run smoke."""
+    wf = _load_workflow("gitee-release.yml")
+    on_block = _on(wf)
+    smoke_input = on_block["workflow_dispatch"]["inputs"]["smoke_only"]
+    assert smoke_input["required"] is False
+    assert smoke_input["type"] == "string"
+    jobs = wf["jobs"]
+    assert "smoke_only" in jobs["build-python"].get("if", "")
+    assert "smoke_only" in jobs["publish-github-release"].get("if", "")
+    smoke_if = jobs["smoke-test-release"].get("if", "")
+    assert "smoke_only" in smoke_if
+    assert "needs.publish-github-release.result" in smoke_if
+
+
 # ── review hardening (2026-12-12 findings Q-R-03/04/05) ─────────────────
 
 
