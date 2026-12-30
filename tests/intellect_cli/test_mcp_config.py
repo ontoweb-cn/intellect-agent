@@ -6,6 +6,7 @@ any actual MCP servers or API keys.
 """
 
 import argparse
+import json
 from pathlib import Path
 
 import pytest
@@ -57,6 +58,44 @@ def _seed_config(tmp_path: Path, mcp_servers: dict):
     config_path = tmp_path / "config.yaml"
     with open(config_path, "w") as f:
         yaml.safe_dump(config, f)
+
+
+def _write_oauth_token_file(
+    tmp_path: Path,
+    name: str = "srv",
+    url: str | None = None,
+    access_token: str = "tok",
+) -> Path:
+    """Create a (possibly URL-bound) MCP OAuth token file under tmp_path."""
+    token_dir = tmp_path / "mcp-tokens"
+    token_dir.mkdir(parents=True, exist_ok=True)
+    payload = {"access_token": access_token, "token_type": "Bearer"}
+    if url is not None:
+        payload["intellect_resource"] = url
+    path = token_dir / f"{name}.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
+def _read_token_resource(path: Path):
+    return json.loads(path.read_text(encoding="utf-8")).get("intellect_resource")
+
+
+class FakeOAuthManager:
+    """Stand-in for the process-wide MCPOAuthManager in CLI tests."""
+
+    def __init__(self, provider=True):
+        self.provider = provider
+        self.calls = []
+        self.removed = []
+
+    def get_or_build_provider(self, name, url, oauth_config=None):
+        self.calls.append((name, url, oauth_config))
+        return object() if self.provider else None
+
+    def remove(self, name, **kwargs):
+        self.removed.append(name)
+        self.remove_kwargs = kwargs
 
 
 class FakeTool:
@@ -165,6 +204,36 @@ class TestMcpRemove:
 
         cmd_mcp_remove(_make_args(name="oauth-srv"))
         assert not token_file.exists()
+
+    def test_remove_preserves_shared_token_file_on_name_collision(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        _seed_config(tmp_path, {
+            "a.b": {"url": "https://a.example.com/mcp", "auth": "oauth"},
+            "a_b": {"url": "https://b.example.com/mcp", "auth": "oauth"},
+        })
+        monkeypatch.setattr("builtins.input", lambda _: "y")
+        token_dir = tmp_path / "mcp-tokens"
+        token_dir.mkdir()
+        shared = token_dir / "a_b.json"
+        shared.write_text(
+            json.dumps(
+                {
+                    "access_token": "b",
+                    "intellect_resource": "https://b.example.com/mcp",
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        from intellect_cli.config import load_config
+        from intellect_cli.mcp_config import cmd_mcp_remove
+
+        cmd_mcp_remove(_make_args(name="a.b"))
+
+        assert "a.b" not in load_config().get("mcp_servers", {})
+        assert "a_b" in load_config().get("mcp_servers", {})
+        assert shared.exists(), "shared credential file for colliding server was deleted"
 
 
 # ---------------------------------------------------------------------------
@@ -407,6 +476,316 @@ class TestMcpAdd:
 
 
 # ---------------------------------------------------------------------------
+# Tests: cmd_mcp_add --auth oauth persists auth: oauth only after a token
+# ---------------------------------------------------------------------------
+
+
+class TestMcpAddOAuth:
+    """OAuth config must not be persisted without an actual token on disk."""
+
+    def test_add_oauth_without_token_does_not_save_auth_oauth(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """Probe succeeds anonymously → no token → auth: oauth not saved."""
+        fake = FakeOAuthManager()
+        monkeypatch.setattr("tools.mcp_oauth_manager.get_manager", lambda: fake)
+        probe_seen = {}
+
+        def mock_probe(name, config, **kw):
+            probe_seen["auth"] = config.get("auth")
+            return [("search", "Search")]
+
+        monkeypatch.setattr(
+            "intellect_cli.mcp_config._probe_single_server", mock_probe
+        )
+        monkeypatch.setattr("builtins.input", lambda _: "")
+
+        from intellect_cli.config import load_config
+        from intellect_cli.mcp_config import cmd_mcp_add
+
+        cmd_mcp_add(_make_args(
+            name="srv",
+            url="https://mcp.example.com/mcp",
+            auth="oauth",
+        ))
+        out = capsys.readouterr().out
+
+        # The probe still ran with OAuth enabled so a real flow could run.
+        assert probe_seen["auth"] == "oauth"
+        assert fake.calls == [("srv", "https://mcp.example.com/mcp", None)]
+        assert "auth: oauth was not saved" in out
+
+        srv = load_config()["mcp_servers"]["srv"]
+        assert "auth" not in srv
+        assert srv["enabled"] is True
+        assert srv["url"] == "https://mcp.example.com/mcp"
+
+    def test_add_oauth_with_matching_token_saves_auth_oauth(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """A token bound to the configured URL → auth: oauth is persisted."""
+        fake = FakeOAuthManager()
+        monkeypatch.setattr("tools.mcp_oauth_manager.get_manager", lambda: fake)
+
+        def mock_probe(name, config, **kw):
+            # Cosmetic URL differences must still match the stored binding.
+            _write_oauth_token_file(
+                tmp_path, name, "https://MCP.Example.com:443/mcp/"
+            )
+            return [("search", "Search")]
+
+        monkeypatch.setattr(
+            "intellect_cli.mcp_config._probe_single_server", mock_probe
+        )
+        monkeypatch.setattr("builtins.input", lambda _: "")
+
+        from intellect_cli.config import load_config
+        from intellect_cli.mcp_config import cmd_mcp_add
+
+        cmd_mcp_add(_make_args(
+            name="srv",
+            url="https://mcp.example.com/mcp",
+            auth="oauth",
+        ))
+        out = capsys.readouterr().out
+
+        assert "auth: oauth was not saved" not in out
+        srv = load_config()["mcp_servers"]["srv"]
+        assert srv["auth"] == "oauth"
+        assert srv["enabled"] is True
+
+    def test_add_oauth_with_token_for_other_url_does_not_save_auth_oauth(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """A token issued for a different URL cannot back auth: oauth."""
+        fake = FakeOAuthManager()
+        monkeypatch.setattr("tools.mcp_oauth_manager.get_manager", lambda: fake)
+
+        def mock_probe(name, config, **kw):
+            _write_oauth_token_file(
+                tmp_path, name, "https://old.example.com/mcp"
+            )
+            return [("search", "Search")]
+
+        monkeypatch.setattr(
+            "intellect_cli.mcp_config._probe_single_server", mock_probe
+        )
+        monkeypatch.setattr("builtins.input", lambda _: "")
+
+        from intellect_cli.config import load_config
+        from intellect_cli.mcp_config import cmd_mcp_add
+
+        cmd_mcp_add(_make_args(
+            name="srv",
+            url="https://new.example.com/mcp",
+            auth="oauth",
+        ))
+        out = capsys.readouterr().out
+
+        assert "auth: oauth was not saved" in out
+        srv = load_config()["mcp_servers"]["srv"]
+        assert "auth" not in srv
+        assert srv["enabled"] is True
+        # The mismatched token file is preserved, not deleted.
+        assert (tmp_path / "mcp-tokens" / "srv.json").exists()
+
+    def test_add_oauth_probe_failure_without_token_strips_auth_when_saving(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """Probe failed + user saves anyway → no token → auth: oauth dropped."""
+        fake = FakeOAuthManager()
+        monkeypatch.setattr("tools.mcp_oauth_manager.get_manager", lambda: fake)
+        probe_seen = {}
+
+        def mock_probe(name, config, **kw):
+            probe_seen["auth"] = config.get("auth")
+            raise ConnectionError("Connection refused")
+
+        monkeypatch.setattr(
+            "intellect_cli.mcp_config._probe_single_server", mock_probe
+        )
+        monkeypatch.setattr("builtins.input", lambda _: "y")
+
+        from intellect_cli.config import load_config
+        from intellect_cli.mcp_config import cmd_mcp_add
+
+        cmd_mcp_add(_make_args(
+            name="srv",
+            url="https://mcp.example.com/mcp",
+            auth="oauth",
+        ))
+        out = capsys.readouterr().out
+
+        assert probe_seen["auth"] == "oauth"
+        assert "auth: oauth was not saved" in out
+        assert "disabled" in out
+        srv = load_config()["mcp_servers"]["srv"]
+        assert srv["enabled"] is False
+        assert "auth" not in srv
+
+    def test_add_oauth_probe_failure_with_token_keeps_auth_when_saving(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """Probe failed after auth, but a matching token exists → keep auth."""
+        fake = FakeOAuthManager()
+        monkeypatch.setattr("tools.mcp_oauth_manager.get_manager", lambda: fake)
+
+        def mock_probe(name, config, **kw):
+            _write_oauth_token_file(
+                tmp_path, name, "https://mcp.example.com/mcp"
+            )
+            raise ConnectionError("tools/list failed after authorization")
+
+        monkeypatch.setattr(
+            "intellect_cli.mcp_config._probe_single_server", mock_probe
+        )
+        monkeypatch.setattr("builtins.input", lambda _: "y")
+
+        from intellect_cli.config import load_config
+        from intellect_cli.mcp_config import cmd_mcp_add
+
+        cmd_mcp_add(_make_args(
+            name="srv",
+            url="https://mcp.example.com/mcp",
+            auth="oauth",
+        ))
+        out = capsys.readouterr().out
+
+        assert "auth: oauth was not saved" not in out
+        srv = load_config()["mcp_servers"]["srv"]
+        assert srv["enabled"] is False
+        assert srv["auth"] == "oauth"
+
+    def test_add_oauth_no_tools_without_token_strips_auth(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """Probe connected but listed no tools and got no token → no auth."""
+        fake = FakeOAuthManager()
+        monkeypatch.setattr("tools.mcp_oauth_manager.get_manager", lambda: fake)
+        monkeypatch.setattr(
+            "intellect_cli.mcp_config._probe_single_server",
+            lambda name, cfg: [],
+        )
+        monkeypatch.setattr("builtins.input", lambda _: "")
+
+        from intellect_cli.config import load_config
+        from intellect_cli.mcp_config import cmd_mcp_add
+
+        cmd_mcp_add(_make_args(
+            name="srv",
+            url="https://mcp.example.com/mcp",
+            auth="oauth",
+        ))
+        out = capsys.readouterr().out
+
+        assert "auth: oauth was not saved" in out
+        srv = load_config()["mcp_servers"]["srv"]
+        assert "auth" not in srv
+
+    def test_add_oauth_provider_unavailable_keeps_continue_without_auth(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """Provider setup failure falls back to the existing non-OAuth path."""
+        fake = FakeOAuthManager(provider=False)
+        monkeypatch.setattr("tools.mcp_oauth_manager.get_manager", lambda: fake)
+        probe_seen = {}
+
+        def mock_probe(name, config, **kw):
+            probe_seen["auth"] = config.get("auth")
+            return [("search", "Search")]
+
+        monkeypatch.setattr(
+            "intellect_cli.mcp_config._probe_single_server", mock_probe
+        )
+        monkeypatch.setattr("builtins.input", lambda _: "")
+
+        from intellect_cli.config import load_config
+        from intellect_cli.mcp_config import cmd_mcp_add
+
+        cmd_mcp_add(_make_args(
+            name="srv",
+            url="https://mcp.example.com/mcp",
+            auth="oauth",
+        ))
+        out = capsys.readouterr().out
+
+        assert "may not support OAuth" in out
+        assert probe_seen["auth"] is None
+        srv = load_config()["mcp_servers"]["srv"]
+        assert "auth" not in srv
+        assert srv["enabled"] is True
+
+    def test_add_without_token_then_login_restores_auth_oauth(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """mcp add strips auth → prompt to login → login restores the marker."""
+        fake = FakeOAuthManager()
+        monkeypatch.setattr("tools.mcp_oauth_manager.get_manager", lambda: fake)
+        monkeypatch.setattr(
+            "intellect_cli.mcp_config._probe_single_server",
+            lambda name, cfg: [("a", "d")],
+        )
+        monkeypatch.setattr("builtins.input", lambda _: "")
+
+        from intellect_cli.config import load_config
+        from intellect_cli.mcp_config import cmd_mcp_add, cmd_mcp_login
+
+        cmd_mcp_add(_make_args(
+            name="srv",
+            url="https://mcp.example.com/mcp",
+            auth="oauth",
+        ))
+        out_add = capsys.readouterr().out
+        assert "auth: oauth was not saved" in out_add
+        assert "auth" not in load_config()["mcp_servers"]["srv"]
+
+        def login_probe(name, cfg):
+            assert cfg.get("auth") == "oauth"
+            _write_oauth_token_file(
+                tmp_path, name, "https://mcp.example.com/mcp"
+            )
+            return [("a", "d")]
+
+        monkeypatch.setattr(
+            "intellect_cli.mcp_config._probe_single_server", login_probe
+        )
+        cmd_mcp_login(_make_args(name="srv"))
+        out_login = capsys.readouterr().out
+
+        assert "Authenticated — 1 tool(s) available" in out_login
+        assert "Saved auth: oauth for 'srv' in config." in out_login
+        srv = load_config()["mcp_servers"]["srv"]
+        assert srv["auth"] == "oauth"
+        assert srv["enabled"] is True
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://user:inline-secret@mcp.example.com/mcp",
+            "https://mcp.example.com/mcp?api_key=inline-secret",
+        ],
+    )
+    def test_add_oauth_rejects_url_with_embedded_credentials(
+        self, tmp_path, capsys, monkeypatch, url
+    ):
+        called = []
+        monkeypatch.setattr(
+            "intellect_cli.mcp_config._probe_single_server",
+            lambda *a, **kw: called.append(a) or [],
+        )
+        from intellect_cli.config import load_config
+        from intellect_cli.mcp_config import cmd_mcp_add
+
+        cmd_mcp_add(_make_args(name="srv", url=url, auth="oauth"))
+        out = capsys.readouterr().out
+
+        assert called == []
+        assert "embedded credentials" in out
+        assert "inline-secret" not in out
+        assert "srv" not in (load_config().get("mcp_servers") or {})
+
+
+# ---------------------------------------------------------------------------
 # Tests: cmd_mcp_test
 # ---------------------------------------------------------------------------
 
@@ -637,7 +1016,10 @@ class TestMcpLogin:
         # probe drops a token file, mirroring a successful authorization.
         def mock_probe(name, cfg):
             token_dir.mkdir(exist_ok=True)
-            (token_dir / "realserver.json").write_text('{"access_token": "x"}')
+            (token_dir / "realserver.json").write_text(
+                '{"access_token": "x", "token_type": "Bearer", '
+                '"intellect_resource": "https://mcp.example.com/mcp"}'
+            )
             return [("a", "d"), ("b", "d"), ("c", "d")]
 
         monkeypatch.setattr(
@@ -652,3 +1034,684 @@ class TestMcpLogin:
         assert "Authenticated — 3 tool(s) available" in out
         assert "no OAuth token" not in out
 
+    def test_login_mismatched_url_token_not_false_success(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """A token bound to a different URL must not count as authenticated."""
+        _seed_config(tmp_path, {
+            "srv": {"url": "https://new.example.com/mcp", "auth": "oauth"},
+        })
+        token_path = _write_oauth_token_file(
+            tmp_path, "srv", "https://old.example.com/mcp"
+        )
+        before = token_path.read_text(encoding="utf-8")
+
+        fake = FakeOAuthManager()
+        monkeypatch.setattr("tools.mcp_oauth_manager.get_manager", lambda: fake)
+        # Probe succeeds without writing a new token (e.g. server allows
+        # anonymous initialize/tools-list).
+        monkeypatch.setattr(
+            "intellect_cli.mcp_config._probe_single_server",
+            lambda name, cfg: [("search_files", "d")],
+        )
+
+        from intellect_cli.mcp_config import cmd_mcp_login
+
+        cmd_mcp_login(_make_args(name="srv"))
+        out = capsys.readouterr().out
+
+        assert fake.removed == ["srv"]
+        assert "no OAuth token was obtained" in out
+        assert "Authenticated" not in out
+        assert token_path.exists()
+        assert token_path.read_text(encoding="utf-8") == before
+
+    def test_login_matching_bound_token_reports_success(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """A token bound to the configured URL (modulo normalization) counts."""
+        _seed_config(tmp_path, {
+            "srv": {"url": "https://mcp.example.com/mcp", "auth": "oauth"},
+        })
+        fake = FakeOAuthManager()
+        monkeypatch.setattr("tools.mcp_oauth_manager.get_manager", lambda: fake)
+
+        def mock_probe(name, cfg):
+            _write_oauth_token_file(
+                tmp_path, name, "https://MCP.Example.com:443/mcp/"
+            )
+            return [("a", "d"), ("b", "d")]
+
+        monkeypatch.setattr(
+            "intellect_cli.mcp_config._probe_single_server", mock_probe
+        )
+
+        from intellect_cli.mcp_config import cmd_mcp_login
+
+        cmd_mcp_login(_make_args(name="srv"))
+        out = capsys.readouterr().out
+
+        assert "Authenticated — 2 tool(s) available" in out
+        assert "no OAuth token" not in out
+
+    def test_login_probe_writing_token_for_other_url_not_success(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """TC-HRR-A5: probe writes URL1 token while config points at URL2."""
+        _seed_config(tmp_path, {
+            "srv": {"url": "https://new.example.com/mcp", "auth": "oauth"},
+        })
+        fake = FakeOAuthManager()
+        monkeypatch.setattr("tools.mcp_oauth_manager.get_manager", lambda: fake)
+
+        def mock_probe(name, cfg):
+            _write_oauth_token_file(
+                tmp_path, name, "https://old.example.com/mcp"
+            )
+            return [("search_files", "d")]
+
+        monkeypatch.setattr(
+            "intellect_cli.mcp_config._probe_single_server", mock_probe
+        )
+
+        from intellect_cli.mcp_config import cmd_mcp_login
+
+        cmd_mcp_login(_make_args(name="srv"))
+        out = capsys.readouterr().out
+
+        assert "no OAuth token was obtained" in out
+        assert "Authenticated" not in out
+        token_path = tmp_path / "mcp-tokens" / "srv.json"
+        assert token_path.exists()
+        assert _read_token_resource(token_path) == "https://old.example.com/mcp"
+
+    def test_login_url_server_without_auth_marker_success_persists_auth_oauth(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """R-02 closure: a URL server without auth: oauth can complete login."""
+        _seed_config(tmp_path, {
+            "srv": {"url": "https://mcp.example.com/mcp", "enabled": True},
+        })
+        fake = FakeOAuthManager()
+        monkeypatch.setattr("tools.mcp_oauth_manager.get_manager", lambda: fake)
+        probe_seen = {}
+
+        def mock_probe(name, cfg):
+            probe_seen["auth"] = cfg.get("auth")
+            _write_oauth_token_file(
+                tmp_path, name, "https://mcp.example.com/mcp"
+            )
+            return [("a", "d"), ("b", "d")]
+
+        monkeypatch.setattr(
+            "intellect_cli.mcp_config._probe_single_server", mock_probe
+        )
+
+        from intellect_cli.config import load_config
+        from intellect_cli.mcp_config import cmd_mcp_login
+
+        cmd_mcp_login(_make_args(name="srv"))
+        out = capsys.readouterr().out
+
+        assert probe_seen["auth"] == "oauth"
+        assert "Authenticated — 2 tool(s) available" in out
+        assert "Saved auth: oauth for 'srv' in config." in out
+        srv = load_config()["mcp_servers"]["srv"]
+        assert srv["auth"] == "oauth"
+        assert srv["url"] == "https://mcp.example.com/mcp"
+        assert srv["enabled"] is True
+
+    def test_login_url_server_without_auth_marker_no_tools_persists_auth_oauth(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        _seed_config(tmp_path, {
+            "srv": {"url": "https://mcp.example.com/mcp"},
+        })
+        fake = FakeOAuthManager()
+        monkeypatch.setattr("tools.mcp_oauth_manager.get_manager", lambda: fake)
+
+        def mock_probe(name, cfg):
+            _write_oauth_token_file(
+                tmp_path, name, "https://mcp.example.com/mcp"
+            )
+            return []
+
+        monkeypatch.setattr(
+            "intellect_cli.mcp_config._probe_single_server", mock_probe
+        )
+
+        from intellect_cli.config import load_config
+        from intellect_cli.mcp_config import cmd_mcp_login
+
+        cmd_mcp_login(_make_args(name="srv"))
+        out = capsys.readouterr().out
+
+        assert "Authenticated (server reported no tools)" in out
+        assert "Saved auth: oauth for 'srv' in config." in out
+        assert load_config()["mcp_servers"]["srv"]["auth"] == "oauth"
+
+    def test_login_url_server_without_auth_marker_no_token_does_not_persist(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """False-success probe on a markerless URL server must not write auth."""
+        _seed_config(tmp_path, {
+            "srv": {"url": "https://mcp.example.com/mcp", "enabled": True},
+        })
+        fake = FakeOAuthManager()
+        monkeypatch.setattr("tools.mcp_oauth_manager.get_manager", lambda: fake)
+        probe_seen = {}
+
+        def mock_probe(name, cfg):
+            probe_seen["auth"] = cfg.get("auth")
+            return [("a", "d")]
+
+        monkeypatch.setattr(
+            "intellect_cli.mcp_config._probe_single_server", mock_probe
+        )
+
+        from intellect_cli.config import load_config
+        from intellect_cli.mcp_config import cmd_mcp_login
+
+        cmd_mcp_login(_make_args(name="srv"))
+        out = capsys.readouterr().out
+
+        assert probe_seen["auth"] == "oauth"
+        assert "no OAuth token was obtained" in out
+        assert "Authenticated" not in out
+        srv = load_config()["mcp_servers"]["srv"]
+        assert "auth" not in srv
+
+    def test_login_url_server_without_auth_marker_probe_error_does_not_persist(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        _seed_config(tmp_path, {
+            "srv": {"url": "https://mcp.example.com/mcp"},
+        })
+        fake = FakeOAuthManager()
+        monkeypatch.setattr("tools.mcp_oauth_manager.get_manager", lambda: fake)
+        probe_seen = {}
+
+        def mock_probe(name, cfg):
+            probe_seen["auth"] = cfg.get("auth")
+            raise ConnectionError("OAuth flow failed")
+
+        monkeypatch.setattr(
+            "intellect_cli.mcp_config._probe_single_server", mock_probe
+        )
+
+        from intellect_cli.config import load_config
+        from intellect_cli.mcp_config import cmd_mcp_login
+
+        cmd_mcp_login(_make_args(name="srv"))
+        out = capsys.readouterr().out
+
+        assert probe_seen["auth"] == "oauth"
+        assert "Authentication failed" in out
+        assert "Saved auth: oauth" not in out
+        assert "auth" not in load_config()["mcp_servers"]["srv"]
+
+    def test_login_rejects_url_server_with_header_auth(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        _seed_config(tmp_path, {
+            "srv": {
+                "url": "https://mcp.example.com/mcp",
+                "headers": {"Authorization": "Bearer ${MCP_SRV_API_KEY}"},
+            },
+        })
+        called = []
+        monkeypatch.setattr(
+            "intellect_cli.mcp_config._probe_single_server",
+            lambda name, cfg: called.append(name) or [],
+        )
+        from intellect_cli.config import load_config
+        from intellect_cli.mcp_config import cmd_mcp_login
+
+        cmd_mcp_login(_make_args(name="srv"))
+        out = capsys.readouterr().out
+
+        assert called == []
+        assert "not configured for OAuth" in out
+        assert "auth" not in load_config()["mcp_servers"]["srv"]
+
+    def test_login_genuine_success_with_legacy_unbound_token_not_success(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """P1-1: legacy unbound token cannot back a successful login for a URL."""
+        _seed_config(tmp_path, {
+            "srv": {"url": "https://mcp.example.com/mcp", "auth": "oauth"},
+        })
+        fake = FakeOAuthManager()
+        monkeypatch.setattr("tools.mcp_oauth_manager.get_manager", lambda: fake)
+
+        def mock_probe(name, cfg):
+            token_dir = tmp_path / "mcp-tokens"
+            token_dir.mkdir(exist_ok=True)
+            (token_dir / "srv.json").write_text(
+                '{"access_token": "legacy", "token_type": "Bearer"}'
+            )
+            return [("a", "d")]
+
+        monkeypatch.setattr(
+            "intellect_cli.mcp_config._probe_single_server", mock_probe
+        )
+        from intellect_cli.mcp_config import cmd_mcp_login
+
+        cmd_mcp_login(_make_args(name="srv"))
+        out = capsys.readouterr().out
+
+        assert "no OAuth token was obtained" in out
+        assert "Authenticated" not in out
+        assert (tmp_path / "mcp-tokens" / "srv.json").exists()
+
+    def test_login_rejects_url_with_userinfo_credentials(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        secret = "sup3r-secret-pass"
+        _seed_config(tmp_path, {
+            "srv": {
+                "url": f"https://user:{secret}@mcp.example.com/mcp",
+                "auth": "oauth",
+            },
+        })
+        called = []
+        monkeypatch.setattr(
+            "intellect_cli.mcp_config._probe_single_server",
+            lambda name, cfg: called.append(name) or [],
+        )
+        monkeypatch.setattr("builtins.input", lambda _: "y")
+        from intellect_cli.mcp_config import cmd_mcp_login
+
+        cmd_mcp_login(_make_args(name="srv"))
+        out = capsys.readouterr().out
+
+        assert called == []
+        assert "embedded credentials" in out
+        assert secret not in out
+        assert (tmp_path / "mcp-tokens" / "srv.json").exists() is False
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "api_key=topsecret",
+            "access_token=topsecret",
+            "client_secret=topsecret",
+            "X-API-Key=topsecret",
+            "token=topsecret",
+        ],
+    )
+    def test_login_rejects_url_with_sensitive_query_credentials(
+        self, tmp_path, capsys, monkeypatch, query
+    ):
+        _seed_config(tmp_path, {
+            "srv": {
+                "url": f"https://mcp.example.com/mcp?{query}",
+                "auth": "oauth",
+            },
+        })
+        called = []
+        monkeypatch.setattr(
+            "intellect_cli.mcp_config._probe_single_server",
+            lambda name, cfg: called.append(name) or [],
+        )
+        from intellect_cli.mcp_config import cmd_mcp_login
+
+        cmd_mcp_login(_make_args(name="srv"))
+        out = capsys.readouterr().out
+
+        assert called == []
+        assert "embedded credentials" in out
+        assert "topsecret" not in out
+
+    def test_login_failure_prompt_redacts_url_credentials(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        _seed_config(tmp_path, {
+            "srv": {
+                "url": "https://mcp.example.com/mcp?tenant=tenant-secret",
+                "auth": "oauth",
+            },
+        })
+        fake = FakeOAuthManager()
+        monkeypatch.setattr("tools.mcp_oauth_manager.get_manager", lambda: fake)
+        monkeypatch.setattr(
+            "intellect_cli.mcp_config._probe_single_server",
+            lambda name, cfg: [],
+        )
+        from intellect_cli.mcp_config import cmd_mcp_login
+
+        cmd_mcp_login(_make_args(name="srv"))
+        out = capsys.readouterr().out
+
+        assert "no OAuth token was obtained" in out
+        assert "url: https://mcp.example.com/mcp" in out
+        assert "tenant-secret" not in out
+
+    def test_login_error_text_redacts_url_query(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        _seed_config(tmp_path, {
+            "srv": {
+                "url": "https://mcp.example.com/mcp?tenant=tenant-secret",
+                "auth": "oauth",
+            },
+        })
+        fake = FakeOAuthManager()
+        monkeypatch.setattr("tools.mcp_oauth_manager.get_manager", lambda: fake)
+
+        def failing_probe(name, cfg):
+            raise ConnectionError(
+                "connect failed for https://mcp.example.com/mcp?tenant=tenant-secret"
+            )
+
+        monkeypatch.setattr(
+            "intellect_cli.mcp_config._probe_single_server", failing_probe
+        )
+        from intellect_cli.mcp_config import cmd_mcp_login
+
+        cmd_mcp_login(_make_args(name="srv"))
+        out = capsys.readouterr().out
+
+        assert "Authentication failed" in out
+        assert "tenant-secret" not in out
+        assert "https://mcp.example.com/mcp" in out
+
+    def test_login_does_not_write_marker_if_url_changed_during_probe(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        _seed_config(tmp_path, {
+            "srv": {
+                "url": "https://old.example.com/mcp",
+            },
+        })
+        fake = FakeOAuthManager()
+        monkeypatch.setattr("tools.mcp_oauth_manager.get_manager", lambda: fake)
+
+        def probe_mutates_url(name, cfg):
+            from intellect_cli.config import load_config, save_config
+
+            live = load_config()
+            live["mcp_servers"]["srv"]["url"] = "https://new.example.com/mcp"
+            save_config(live)
+            _write_oauth_token_file(
+                tmp_path, name, "https://old.example.com/mcp"
+            )
+            return [("a", "d")]
+
+        monkeypatch.setattr(
+            "intellect_cli.mcp_config._probe_single_server", probe_mutates_url
+        )
+        from intellect_cli.config import load_config
+        from intellect_cli.mcp_config import cmd_mcp_login
+
+        cmd_mcp_login(_make_args(name="srv"))
+        out = capsys.readouterr().out
+
+        assert "Authenticated — 1 tool(s) available" in out
+        assert "auth: oauth was not written" in out
+        srv = load_config()["mcp_servers"]["srv"]
+        assert srv["url"] == "https://new.example.com/mcp"
+        assert "auth" not in srv
+
+    def test_login_does_not_write_marker_if_headers_added_during_probe(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        _seed_config(tmp_path, {
+            "srv": {"url": "https://mcp.example.com/mcp"},
+        })
+        fake = FakeOAuthManager()
+        monkeypatch.setattr("tools.mcp_oauth_manager.get_manager", lambda: fake)
+
+        def probe_adds_headers(name, cfg):
+            from intellect_cli.config import load_config, save_config
+
+            live = load_config()
+            live["mcp_servers"]["srv"]["headers"] = {
+                "Authorization": "Bearer ${MCP_SRV_API_KEY}"
+            }
+            save_config(live)
+            _write_oauth_token_file(
+                tmp_path, name, "https://mcp.example.com/mcp"
+            )
+            return [("a", "d")]
+
+        monkeypatch.setattr(
+            "intellect_cli.mcp_config._probe_single_server", probe_adds_headers
+        )
+        from intellect_cli.config import load_config
+        from intellect_cli.mcp_config import cmd_mcp_login
+
+        cmd_mcp_login(_make_args(name="srv"))
+        out = capsys.readouterr().out
+
+        assert "Authenticated — 1 tool(s) available" in out
+        assert "auth: oauth was not written" in out
+        srv = load_config()["mcp_servers"]["srv"]
+        assert "auth" not in srv
+        assert "headers" in srv
+
+    def test_login_does_not_write_marker_if_auth_changed_during_probe(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        _seed_config(tmp_path, {
+            "srv": {"url": "https://mcp.example.com/mcp"},
+        })
+        fake = FakeOAuthManager()
+        monkeypatch.setattr("tools.mcp_oauth_manager.get_manager", lambda: fake)
+
+        def probe_changes_auth(name, cfg):
+            from intellect_cli.config import load_config, save_config
+
+            live = load_config()
+            live["mcp_servers"]["srv"]["auth"] = "header"
+            save_config(live)
+            _write_oauth_token_file(
+                tmp_path, name, "https://mcp.example.com/mcp"
+            )
+            return [("a", "d")]
+
+        monkeypatch.setattr(
+            "intellect_cli.mcp_config._probe_single_server", probe_changes_auth
+        )
+        from intellect_cli.config import load_config
+        from intellect_cli.mcp_config import cmd_mcp_login
+
+        cmd_mcp_login(_make_args(name="srv"))
+        out = capsys.readouterr().out
+
+        assert "auth: oauth was not written" in out
+        srv = load_config()["mcp_servers"]["srv"]
+        assert srv["auth"] == "header"
+
+    def test_login_does_not_write_marker_if_entry_removed_during_probe(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        _seed_config(tmp_path, {
+            "srv": {"url": "https://mcp.example.com/mcp"},
+        })
+        fake = FakeOAuthManager()
+        monkeypatch.setattr("tools.mcp_oauth_manager.get_manager", lambda: fake)
+
+        def probe_removes_entry(name, cfg):
+            from intellect_cli.config import load_config, save_config
+
+            live = load_config()
+            live["mcp_servers"].pop("srv", None)
+            save_config(live)
+            _write_oauth_token_file(
+                tmp_path, name, "https://mcp.example.com/mcp"
+            )
+            return [("a", "d")]
+
+        monkeypatch.setattr(
+            "intellect_cli.mcp_config._probe_single_server", probe_removes_entry
+        )
+        from intellect_cli.config import load_config
+        from intellect_cli.mcp_config import cmd_mcp_login
+
+        cmd_mcp_login(_make_args(name="srv"))
+        out = capsys.readouterr().out
+
+        assert "auth: oauth was not written" in out
+        assert "srv" not in load_config().get("mcp_servers", {})
+
+    def test_login_refuses_when_credential_filename_collides(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        _seed_config(tmp_path, {
+            "a.b": {"url": "https://a.example.com/mcp", "auth": "oauth"},
+            "a_b": {"url": "https://b.example.com/mcp", "auth": "oauth"},
+        })
+        called = []
+        monkeypatch.setattr(
+            "intellect_cli.mcp_config._probe_single_server",
+            lambda name, cfg: called.append(name) or [],
+        )
+        token_dir = tmp_path / "mcp-tokens"
+        token_dir.mkdir()
+        token_file = token_dir / "a_b.json"
+        token_file.write_text('{"access_token": "other"}', encoding="utf-8")
+
+        from intellect_cli.mcp_config import cmd_mcp_login
+
+        cmd_mcp_login(_make_args(name="a.b"))
+        out = capsys.readouterr().out
+
+        assert called == []
+        assert "shares its local OAuth credential filename" in out
+        assert token_file.exists()
+
+
+# ---------------------------------------------------------------------------
+# Tests: _oauth_tokens_present URL binding
+# ---------------------------------------------------------------------------
+
+
+class TestOAuthTokensPresent:
+    def test_missing_token_file_is_absent(self, tmp_path):
+        from intellect_cli.mcp_config import _oauth_tokens_present
+
+        assert _oauth_tokens_present("srv", "https://mcp.example.com/mcp") is False
+
+    def test_legacy_token_does_not_count_for_bound_url(self, tmp_path):
+        """P1-1: legacy unbound files are not adopted; they cannot back auth."""
+        _write_oauth_token_file(tmp_path, "srv")
+        from intellect_cli.mcp_config import _oauth_tokens_present
+
+        assert _oauth_tokens_present("srv", "https://mcp.example.com/mcp") is False
+        assert (tmp_path / "mcp-tokens" / "srv.json").exists()
+
+    def test_bound_token_matches_normalized_url(self, tmp_path):
+        _write_oauth_token_file(
+            tmp_path, "srv", "https://MCP.Example.com:443/mcp/"
+        )
+        from intellect_cli.mcp_config import _oauth_tokens_present
+
+        assert _oauth_tokens_present("srv", "https://mcp.example.com/mcp") is True
+
+    def test_bound_token_for_other_url_does_not_count(self, tmp_path):
+        path = _write_oauth_token_file(
+            tmp_path, "srv", "https://old.example.com/mcp"
+        )
+        from intellect_cli.mcp_config import _oauth_tokens_present
+
+        assert _oauth_tokens_present("srv", "https://new.example.com/mcp") is False
+        assert path.exists()
+
+    def test_unbound_check_accepts_any_token(self, tmp_path):
+        _write_oauth_token_file(tmp_path, "srv", "https://old.example.com/mcp")
+        from intellect_cli.mcp_config import _oauth_tokens_present
+
+        assert _oauth_tokens_present("srv") is True
+
+    def test_non_object_token_file_does_not_count(self, tmp_path):
+        token_dir = tmp_path / "mcp-tokens"
+        token_dir.mkdir(parents=True, exist_ok=True)
+        (token_dir / "srv.json").write_text("[]", encoding="utf-8")
+        from intellect_cli.mcp_config import _oauth_tokens_present
+
+        assert _oauth_tokens_present("srv", "https://mcp.example.com/mcp") is False
+
+    def test_tokens_present_fails_closed_on_unexpected_error(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        import logging
+        import tools.mcp_oauth as mcp_oauth_mod
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("storage broke")
+
+        monkeypatch.setattr(mcp_oauth_mod, "intellectTokenStorage", boom)
+        from intellect_cli.mcp_config import _oauth_tokens_present
+
+        with caplog.at_level(logging.WARNING, logger="intellect_cli.mcp_config"):
+            assert _oauth_tokens_present(
+                "srv", "https://mcp.example.com/mcp"
+            ) is False
+        assert "treating as absent" in caplog.text
+
+    @pytest.mark.parametrize("auth_value", ["oauth", "OAuth", " OAUTH ", "OAuth\t"])
+    def test_drop_oauth_auth_normalizes_auth_value(self, tmp_path, auth_value):
+        from intellect_cli.mcp_config import _drop_oauth_auth_without_token
+
+        server_config = {"url": "https://mcp.example.com/mcp", "auth": auth_value}
+        assert _drop_oauth_auth_without_token(
+            "srv", "https://mcp.example.com/mcp", server_config
+        ) is True
+        assert "auth" not in server_config
+
+    def test_drop_oauth_auth_ignores_other_auth_values(self, tmp_path):
+        from intellect_cli.mcp_config import _drop_oauth_auth_without_token
+
+        server_config = {"url": "https://mcp.example.com/mcp", "auth": "header"}
+        assert _drop_oauth_auth_without_token(
+            "srv", "https://mcp.example.com/mcp", server_config
+        ) is False
+        assert server_config["auth"] == "header"
+
+    def test_drop_oauth_auth_keeps_matching_token(self, tmp_path):
+        _write_oauth_token_file(
+            tmp_path, "srv", "https://mcp.example.com/mcp"
+        )
+        from intellect_cli.mcp_config import _drop_oauth_auth_without_token
+
+        server_config = {"url": "https://mcp.example.com/mcp", "auth": "OAuth"}
+        assert _drop_oauth_auth_without_token(
+            "srv", "https://mcp.example.com/mcp", server_config
+        ) is False
+        assert server_config["auth"] == "OAuth"
+
+    def test_ensure_oauth_auth_marker_requires_expected_url_match(
+        self, tmp_path, caplog
+    ):
+        import logging
+        from intellect_cli.config import load_config
+        from intellect_cli.mcp_config import _ensure_oauth_auth_marker
+
+        _seed_config(tmp_path, {
+            "srv": {"url": "https://new.example.com/mcp"},
+        })
+        with caplog.at_level(logging.WARNING, logger="intellect_cli.mcp_config"):
+            assert _ensure_oauth_auth_marker(
+                "srv", "https://old.example.com/mcp"
+            ) is False
+        assert "configured URL changed during login" in caplog.text
+        assert "auth" not in load_config()["mcp_servers"]["srv"]
+
+    def test_ensure_oauth_auth_marker_refuses_url_with_query_secret(
+        self, tmp_path, caplog
+    ):
+        """Warnings must not leak query secrets from config URLs."""
+        import logging
+        from intellect_cli.config import load_config
+        from intellect_cli.mcp_config import _ensure_oauth_auth_marker
+
+        _seed_config(tmp_path, {
+            "srv": {"url": "https://new.example.com/mcp?tenant=tenant-secret"},
+        })
+        with caplog.at_level(logging.WARNING, logger="intellect_cli.mcp_config"):
+            assert _ensure_oauth_auth_marker(
+                "srv", "https://old.example.com/mcp"
+            ) is False
+        assert "tenant-secret" not in caplog.text
+        assert "auth" not in load_config()["mcp_servers"]["srv"]

@@ -69,6 +69,15 @@ def _normalize_skills(single_skill=None, skills: Optional[Iterable[str]] = None)
     return normalized
 
 
+def _format_jitter_seconds(jitter_seconds) -> str:
+    """Render a job's jitter for CLI output ("300s" or "none")."""
+    try:
+        seconds = int(jitter_seconds)
+    except (TypeError, ValueError):
+        return "none"
+    return f"{seconds}s" if seconds > 0 else "none"
+
+
 def _cron_api(**kwargs):
     from tools.cronjob_tools import cronjob as cronjob_tool
 
@@ -123,6 +132,9 @@ def cron_list(show_all: bool = False):
         print(f"    Name:      {name}")
         print(f"    Schedule:  {schedule}")
         print(f"    Repeat:    {repeat_str}")
+        jitter_seconds = job.get("jitter_seconds")
+        if jitter_seconds:
+            print(f"    Jitter:    {_format_jitter_seconds(jitter_seconds)}")
         print(f"    Next run:  {next_run}")
         print(f"    Deliver:   {deliver_str}")
         if skills:
@@ -225,6 +237,7 @@ def cron_create(args):
         ))
         return 1
 
+    jitter_seconds = getattr(args, "jitter_seconds", None)
     result = _cron_api(
         action="create",
         schedule=args.schedule,
@@ -238,6 +251,7 @@ def cron_create(args):
         workdir=getattr(args, "workdir", None),
         profile=getattr(args, "profile", None),
         no_agent=getattr(args, "no_agent", False) or None,
+        jitter_seconds=jitter_seconds,
     )
     if not result.get("success"):
         print(color(f"Failed to create job: {result.get('error', 'unknown error')}", Colors.RED))
@@ -256,6 +270,8 @@ def cron_create(args):
         print(f"  Workdir: {job_data['workdir']}")
     if job_data.get("profile"):
         print(f"  Profile: {job_data['profile']}")
+    if job_data.get("jitter_seconds") or jitter_seconds is not None:
+        print(f"  Jitter: {_format_jitter_seconds(job_data.get('jitter_seconds'))}")
     print(f"  Next run: {result['next_run_at']}")
     return 0
 
@@ -290,6 +306,7 @@ def cron_edit(args):
             if skill not in final_skills:
                 final_skills.append(skill)
 
+    jitter_seconds = getattr(args, "jitter_seconds", None)
     result = _cron_api(
         action="update",
         job_id=args.job_id,
@@ -303,6 +320,7 @@ def cron_edit(args):
         workdir=getattr(args, "workdir", None),
         profile=getattr(args, "profile", None),
         no_agent=getattr(args, "no_agent", None),
+        jitter_seconds=jitter_seconds,
     )
     if not result.get("success"):
         print(color(f"Failed to update job: {result.get('error', 'unknown error')}", Colors.RED))
@@ -324,6 +342,8 @@ def cron_edit(args):
         print(f"  Workdir: {updated['workdir']}")
     if updated.get("profile"):
         print(f"  Profile: {updated['profile']}")
+    if updated.get("jitter_seconds") or jitter_seconds is not None:
+        print(f"  Jitter: {_format_jitter_seconds(updated.get('jitter_seconds'))}")
     return 0
 
 

@@ -438,8 +438,11 @@ class GatewayCommandHandlers:
         Run the potentially-blocking DB work in a thread pool so the
         gateway event loop stays responsive.  Read operations (list,
         show, context, tail) are permitted while an agent is running;
-        mutations are allowed too because the board is profile-agnostic
-        and does not touch the running agent's state.
+        mutations are allowed while an agent is running too because the
+        board is profile-agnostic and does not touch the running agent's
+        state.  During an external drain or gateway shutdown drain, however,
+        mutating/dispatching subcommands are refused so no new workers are
+        started; read-only actions remain available.
 
         For ``/kanban create`` invocations we also auto-subscribe the
         originating gateway source (platform + chat + thread) to the new
@@ -450,6 +453,7 @@ class GatewayCommandHandlers:
         import re
         import shlex
         from intellect_cli.kanban import run_slash
+        from gateway.infrastructure_handlers import kanban_command_is_read_only
 
         text = (event.text or "").strip()
         # Strip the leading "/kanban" (with or without slash), leaving args.
@@ -457,6 +461,20 @@ class GatewayCommandHandlers:
             text = text.lstrip("/")
         if text.startswith("kanban"):
             text = text[len("kanban"):].lstrip()
+
+        # Drain gate (review P2-1): mutation/dispatch commands are refused
+        # during external drain or shutdown draining.  This check lives in the
+        # handler so the busy-path bypass for /kanban cannot sidestep it.
+        if not kanban_command_is_read_only(text):
+            if getattr(self, "_external_drain_active", False):
+                logger.info("/kanban write command refused — external drain active")
+                return self._external_drain_refusal()
+            if getattr(self, "_draining", False):
+                logger.info("/kanban write command refused — gateway draining")
+                return (
+                    f"⏳ Gateway is {self._status_action_gerund()} and is not "
+                    "accepting new kanban work right now."
+                )
 
         tokens = shlex.split(text) if text else []
         requested_board = None
@@ -2075,6 +2093,13 @@ class GatewayCommandHandlers:
         When it completes, sends the result back to the same chat without
         modifying the active session's conversation history.
         """
+        if getattr(self, "_draining", False):
+            return (
+                f"⏳ Gateway is {self._status_action_gerund()} and is not "
+                "accepting new work right now."
+            )
+        if getattr(self, "_external_drain_active", False):
+            return self._external_drain_refusal()
         prompt = event.get_command_args().strip()
         if not prompt:
             return t("gateway.background.usage")
@@ -2099,8 +2124,12 @@ class GatewayCommandHandlers:
                 media_types=media_types,
             )
         )
-        self._background_tasks.add(_task)
-        _task.add_done_callback(self._background_tasks.discard)
+        track = getattr(self, "_track_background_work_task", None)
+        if callable(track):
+            track(task_id, _task)
+        else:
+            self._background_tasks.add(_task)
+            _task.add_done_callback(self._background_tasks.discard)
 
         preview = prompt[:60] + ("..." if len(prompt) > 60 else "")
         return t("gateway.background.started", preview=preview, task_id=task_id)
@@ -2114,6 +2143,13 @@ class GatewayCommandHandlers:
         delivers the review back to the chat without touching the active
         session's history.
         """
+        if getattr(self, "_draining", False):
+            return (
+                f"⏳ Gateway is {self._status_action_gerund()} and is not "
+                "accepting new work right now."
+            )
+        if getattr(self, "_external_drain_active", False):
+            return self._external_drain_refusal()
         topic = event.get_command_args().strip()
         source = event.source
         task_id = f"review_{datetime.now().strftime('%H%M%S')}_{os.urandom(3).hex()}"
@@ -2127,8 +2163,12 @@ class GatewayCommandHandlers:
                 event_message_id=event_message_id,
             )
         )
-        self._background_tasks.add(_task)
-        _task.add_done_callback(self._background_tasks.discard)
+        track = getattr(self, "_track_background_work_task", None)
+        if callable(track):
+            track(task_id, _task)
+        else:
+            self._background_tasks.add(_task)
+            _task.add_done_callback(self._background_tasks.discard)
 
         if topic:
             focus = topic[:60] + ("..." if len(topic) > 60 else "")
@@ -3767,4 +3807,3 @@ class GatewayCommandHandlers:
         if len(nodes) > 25:
             lines.append(f"  … and {len(nodes) - 25} more (intellect journey list)")
         return "\n".join(lines)
-

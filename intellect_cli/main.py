@@ -9904,6 +9904,7 @@ def _cmd_update_impl(args, gateway_mode: bool):
         # Auto-restart ALL gateways after update.
         # The code update (git pull) is shared across all profiles, so every
         # running gateway needs restarting to pick up the new code.
+        _update_drain = None
         try:
             from intellect_cli.gateway import (
                 is_macos,
@@ -9915,6 +9916,8 @@ def _cmd_update_impl(args, gateway_mode: bool):
                 _get_service_pids,
                 _graceful_restart_via_sigusr1,
                 _wait_for_gateway_exit,
+                begin_update_gateway_drain,
+                end_update_gateway_drain,
             )
             import signal as _signal
 
@@ -10029,6 +10032,16 @@ def _cmd_update_impl(args, gateway_mode: bool):
             # Add a 15s margin so the drain loop + final exit finish before
             # we escalate to ``systemctl restart`` / SIGTERM.
             _drain_budget = max(_drain_budget, 30.0) + 15.0
+
+            # R-06: ask running gateways to stop accepting new turns while we
+            # restart them. Each target is drained with a conditional create
+            # (existing user drains are left untouched). ``gateway_mode``
+            # updates (spawned by the gateway's own /update) exclude only the
+            # invoking gateway home/PID — its in-process SIGUSR1 drain handles
+            # that one — while other running profile gateways are still
+            # drained. Released in the ``finally`` below on every path, and
+            # only for drains this update owns.
+            _update_drain = begin_update_gateway_drain(gateway_mode=gateway_mode)
 
             restarted_services = []
             killed_pids = set()
@@ -10424,6 +10437,14 @@ def _cmd_update_impl(args, gateway_mode: bool):
 
         except Exception as e:
             logger.debug("Gateway restart during update failed: %s", e)
+        finally:
+            if _update_drain is not None:
+                try:
+                    end_update_gateway_drain(_update_drain)
+                except Exception as _drain_exc:
+                    logger.debug(
+                        "Releasing update drain failed: %s", _drain_exc
+                    )
 
         # Warn if legacy Intellect gateway unit files are still installed.
         # When both intellect.service (from a pre-rename install) and the
@@ -12107,6 +12128,58 @@ def main():
         help="Target the Linux system-level gateway service",
     )
 
+    # gateway drain
+    gateway_drain = gateway_subparsers.add_parser(
+        "drain",
+        aliases=["drain-request"],
+        help="Ask the gateway to stop accepting new turns (external drain)",
+        description=(
+            "Request an external drain: the gateway finishes in-flight turns "
+            "but refuses new ones until `intellect gateway drain-cancel`. "
+            "Uses the local control socket when available, falling back to "
+            "the profile-scoped drain marker."
+        ),
+    )
+    gateway_drain.add_argument(
+        "--reason",
+        default="",
+        help="Optional human-readable reason (max 256 characters)",
+    )
+    gateway_drain.add_argument(
+        "--principal",
+        default="cli",
+        help="Caller identity recorded with the request (default: cli)",
+    )
+    gateway_drain.add_argument(
+        "--json",
+        dest="json_output",
+        action="store_true",
+        help="Print the raw response as JSON",
+    )
+
+    # gateway drain-cancel
+    gateway_drain_cancel = gateway_subparsers.add_parser(
+        "drain-cancel",
+        aliases=["cancel-drain"],
+        help="Cancel an external drain and let the gateway accept new turns",
+        description=(
+            "Clear the external drain marker and let the gateway accept new "
+            "turns again. Uses the local control socket when available, "
+            "falling back to clearing the profile-scoped drain marker."
+        ),
+    )
+    gateway_drain_cancel.add_argument(
+        "--principal",
+        default="cli",
+        help="Caller identity recorded with the request (default: cli)",
+    )
+    gateway_drain_cancel.add_argument(
+        "--json",
+        dest="json_output",
+        action="store_true",
+        help="Print the raw response as JSON",
+    )
+
     # gateway install
     gateway_install = gateway_subparsers.add_parser(
         "install", help="Install gateway as a systemd/launchd background service"
@@ -12613,6 +12686,17 @@ def main():
         "--profile",
         help="Intellect profile name to run the job under. Use 'default' for the root profile. Named profiles must already exist. Omit to preserve the scheduler's existing profile.",
     )
+    cron_create.add_argument(
+        "--jitter-seconds",
+        dest="jitter_seconds",
+        type=int,
+        default=None,
+        help=(
+            "Optional deterministic late-start spread for cron schedules "
+            "(whole seconds, 0-3600; 0/unset disables). Manual runs and "
+            "interval/one-shot schedules are never delayed."
+        ),
+    )
 
     # cron edit
     cron_edit = cron_subparsers.add_parser(
@@ -12680,6 +12764,16 @@ def main():
     cron_edit.add_argument(
         "--profile",
         help="Intellect profile name to run the job under. Use 'default' for the root profile. Pass empty string to clear.",
+    )
+    cron_edit.add_argument(
+        "--jitter-seconds",
+        dest="jitter_seconds",
+        type=int,
+        default=None,
+        help=(
+            "Set the job's cron slot jitter in whole seconds (0-3600); "
+            "0 clears the field. Omit to leave it unchanged."
+        ),
     )
 
     # lifecycle actions

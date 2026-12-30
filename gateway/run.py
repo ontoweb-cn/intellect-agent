@@ -1013,6 +1013,8 @@ class GatewayRunner(GatewayCommandHandlers, GatewayAgentRunner, GatewayPlatformH
 
     _draining: bool = False
 
+    _external_drain_active: bool = False
+
     _restart_requested: bool = False
 
     _restart_task_started: bool = False
@@ -1332,6 +1334,14 @@ class GatewayRunner(GatewayCommandHandlers, GatewayAgentRunner, GatewayPlatformH
         self._exit_code: Optional[int] = None
 
         self._draining = False
+
+        self._external_drain_active = False
+
+        # Serialises external-drain state transitions between the marker
+        # watcher and control-socket on_change callbacks; the generation
+        # counter lets tests/observers detect stale applications (P2-4).
+        self._external_drain_lock = threading.RLock()
+        self._external_drain_generation = 0
 
         self._restart_requested = False
 
@@ -1686,6 +1696,16 @@ class GatewayRunner(GatewayCommandHandlers, GatewayAgentRunner, GatewayPlatformH
 
         self._background_tasks: set = set()
 
+        # Track /background + /review work explicitly (R-06 hardening) so
+        # shutdown/restart drain can wait for it and expose its count.
+        self._background_work_tasks: Dict[str, asyncio.Task] = {}
+
+        # Richer per-task handles for /background and /review (interruptible
+        # agent pointer, cancel event, worker-thread lifecycle).  Visible in
+        # status/drain until the worker thread actually exits (P2-6).
+        self._background_work_handles: Dict[str, dict] = {}
+        self._background_work_lock = threading.RLock()
+
     def _warn_if_docker_media_delivery_is_risky(self) -> None:
 
         """Warn when Docker-backed gateways lack an explicit export mount.
@@ -1905,6 +1925,41 @@ class GatewayRunner(GatewayCommandHandlers, GatewayAgentRunner, GatewayPlatformH
             self._gateway_loop = None
 
         logger.info("Session storage: %s", self.config.sessions_dir)
+
+        # Cross-process/restart drain (R-06): honor an active marker before
+        # any adapter connects so an early inbound message cannot start a new
+        # turn. The control-socket callback and the watcher keep it in sync
+        # after startup.
+        try:
+
+            from gateway.drain_control import drain_requested as _drain_requested
+
+            self._external_drain_active = bool(_drain_requested())
+
+        except Exception as _drain_e:
+
+            # Fail-safe: an unreadable marker must hold/enter drain rather
+            # than letting early inbound messages start new turns.
+            logger.warning(
+                "drain marker startup check failed (%s) — starting drained",
+                _drain_e,
+            )
+
+            self._external_drain_active = True
+
+        if self._external_drain_active:
+
+            self._external_drain_generation = (
+                self._external_drain_generation_value() + 1
+            )
+
+            logger.info(
+
+                "External drain marker present at startup — new turns will "
+
+                "be refused until cancelled"
+
+            )
 
         # Sanity-check that systemd's TimeoutStopSec covers our drain
 
@@ -2712,7 +2767,37 @@ class GatewayRunner(GatewayCommandHandlers, GatewayAgentRunner, GatewayPlatformH
 
         self._running = True
 
-        self._update_runtime_status("running")
+        # Re-check the marker now that the gateway is serving: it may have been
+        # written while adapters were connecting, and a stale early flag must
+        # not pin runtime status to draining forever.
+        try:
+
+            from gateway.drain_control import drain_requested as _drain_requested_serving
+
+            _serving_drain_active = bool(_drain_requested_serving())
+
+        except Exception as _drain_e:
+
+            logger.warning(
+                "drain marker serving check failed (%s) — holding drain",
+                _drain_e,
+            )
+
+            _serving_drain_active = True
+
+        if bool(_serving_drain_active) != bool(self._external_drain_active):
+
+            self._external_drain_generation = (
+                self._external_drain_generation_value() + 1
+            )
+
+        self._external_drain_active = bool(_serving_drain_active)
+
+        self._update_runtime_status(
+
+            "draining" if self._external_drain_active else "running"
+
+        )
 
         # Emit gateway:startup hook
 
@@ -3257,6 +3342,19 @@ class GatewayRunner(GatewayCommandHandlers, GatewayAgentRunner, GatewayPlatformH
                 except Exception as _e:
                     logger.debug("shutdown session flush failed: %s", _e)
 
+                _bg_cancel_task = None
+                try:
+                    _bg_cancel_task = asyncio.create_task(
+                        self._cancel_background_work_tasks(
+                            _INTERRUPT_REASON_GATEWAY_RESTART
+                            if self._restart_requested
+                            else _INTERRUPT_REASON_GATEWAY_SHUTDOWN
+                        )
+                    )
+                except Exception as _bg_e:
+                    logger.debug(
+                        "Background work cancel scheduling failed: %s", _bg_e
+                    )
                 self._interrupt_running_agents(
 
                     _INTERRUPT_REASON_GATEWAY_RESTART if self._restart_requested else _INTERRUPT_REASON_GATEWAY_SHUTDOWN
@@ -3271,6 +3369,14 @@ class GatewayRunner(GatewayCommandHandlers, GatewayAgentRunner, GatewayPlatformH
 
                     await asyncio.sleep(0.1)
 
+                if _bg_cancel_task is not None:
+                    try:
+                        await _bg_cancel_task
+                    except Exception as _bg_e:
+                        logger.debug(
+                            "Background work cancel during shutdown failed: %s",
+                            _bg_e,
+                        )
                 # Kill lingering tool subprocesses NOW, before we spend more
 
                 # budget on adapter disconnect / session DB close.  Under
@@ -4088,6 +4194,14 @@ class GatewayRunner(GatewayCommandHandlers, GatewayAgentRunner, GatewayPlatformH
 
             _slash_confirm_mod.clear_if_stale(_quick_key)
 
+        # External drain (control socket / marker, R-06): refuse new turns
+        # without interrupting in-flight ones. Explicit new-work commands are
+        # refused here; control/approval commands still dispatch below so an
+        # in-flight turn can complete or be stopped.
+        if self._is_external_drain_blocked_command(event):
+
+            return self._external_drain_refusal()
+
         # PRIORITY handling when an agent is already running for this session.
 
         # Default behavior is to interrupt immediately so user text/stop messages
@@ -4644,6 +4758,21 @@ class GatewayRunner(GatewayCommandHandlers, GatewayAgentRunner, GatewayPlatformH
 
                 )
 
+            # External drain (control socket / marker, R-06): all recognized
+            # slash commands above have already returned. Refuse any remaining
+            # new turn before photo/grace/sentinel queueing can absorb it.
+            if getattr(self, "_external_drain_active", False):
+
+                logger.info(
+
+                    "Refusing new turn for session %s — external drain active",
+
+                    _quick_key,
+
+                )
+
+                return self._external_drain_refusal()
+
             if event.message_type == MessageType.PHOTO:
 
                 logger.debug("PRIORITY photo follow-up for session %s — queueing without interrupt", _quick_key)
@@ -5049,6 +5178,18 @@ class GatewayRunner(GatewayCommandHandlers, GatewayAgentRunner, GatewayPlatformH
         if self._draining:
 
             return f"⏳ Gateway is {self._status_action_gerund()} and is not accepting new work right now."
+
+        if getattr(self, "_external_drain_active", False):
+
+            logger.info(
+
+                "Refusing new turn for session %s — external drain active",
+
+                _quick_key,
+
+            )
+
+            return self._external_drain_refusal()
 
         # User-defined quick commands (bypass agent loop, no LLM call)
 
@@ -9085,6 +9226,64 @@ class GatewayRunner(GatewayCommandHandlers, GatewayAgentRunner, GatewayPlatformH
 
     _HONCHO_CACHE_BUSTING_MEMO: dict[tuple[str, int | None], dict[str, Any]] = {}
 
+def _run_drain_control_watcher(
+
+    stop_event: threading.Event,
+
+    runner,
+
+    *,
+
+    poll_interval: float = 0.5,
+
+) -> None:
+
+    """Poll the cross-process drain marker and flip runner drain state.
+
+    The control socket applies socket-originated drain-request/drain-cancel
+    immediately via its on_change callback; this watcher covers markers
+    written directly by another process and markers that survive a restart.
+    Runs as a daemon thread started by start_gateway() (mirroring the
+    planned-stop watcher) and exits when stop_event is set.
+
+    Real runners expose ``_reconcile_external_drain_from_marker()``, which
+    serialises "read marker + apply state" with socket callbacks via the
+    runner drain lock (review P2-4), eliminating stale-snapshot overwrites.
+    Minimal test doubles without that method fall back to the legacy
+    read-then-apply path (with fail-safe drain on read errors).
+    """
+
+    from gateway.drain_control import drain_requested
+
+    reconcile = getattr(runner, "_reconcile_external_drain_from_marker", None)
+    use_reconcile = callable(reconcile)
+
+    while not stop_event.is_set():
+
+        if use_reconcile:
+            try:
+                reconcile()
+            except Exception as _e:
+                logger.debug("Drain-control watcher reconcile error: %s", _e)
+        else:
+            try:
+                active = bool(drain_requested())
+            except Exception as _e:
+                # Fail-safe: an unreadable marker holds/enters drain.
+                logger.warning(
+                    "Drain-control watcher read error (%s) — holding drain", _e
+                )
+                active = True
+            current_active = bool(getattr(runner, "_external_drain_active", False))
+            if active != current_active:
+                try:
+                    runner._apply_external_drain_state(active)
+                    # Runner state is re-read on every tick; no local cache.
+                except Exception as _e:
+                    logger.debug("Drain-control watcher apply error: %s", _e)
+
+        stop_event.wait(poll_interval)
+
 def _run_planned_stop_watcher(
 
     stop_event: threading.Event,
@@ -9251,7 +9450,54 @@ def _run_planned_stop_watcher(
 
         stop_event.wait(poll_interval)
 
-def _start_cron_ticker(stop_event: threading.Event, adapters=None, loop=None, interval: int = 60):
+class _CronTickerDrainGate:
+    """Hold cron ticks while an external drain marker is active.
+
+    The marker is polled on every ticker loop iteration; the pause/resume
+    transition is logged exactly once. ``drain_check`` is injectable for
+    tests and defaults to :func:`gateway.drain_control.drain_requested`.
+    A failing drain check fails safe toward *holding* ticks (never wedge-free
+    fail-open during a possible drain/update).
+    """
+
+    def __init__(self, drain_check=None) -> None:
+        self._drain_check = drain_check
+        self._last_active = None
+
+    def _is_drained(self) -> bool:
+        if self._drain_check is None:
+            return False
+        try:
+            return bool(self._drain_check())
+        except Exception as exc:
+            logger.warning(
+                "Cron ticker drain check error (%s) — holding ticks", exc
+            )
+            return True
+
+    def allow_tick(self) -> bool:
+        active = self._is_drained()
+        if active != self._last_active:
+            if active:
+                logger.info(
+                    "External drain active — pausing cron ticker "
+                    "(in-flight cron runs are not interrupted)"
+                )
+            elif self._last_active is not None:
+                logger.info("External drain cleared — resuming cron ticker")
+            self._last_active = active
+        return not active
+
+
+def _start_cron_ticker(
+    stop_event: threading.Event,
+    adapters=None,
+    loop=None,
+    interval: int = 60,
+    *,
+    cron_tick_fn=None,
+    drain_check=None,
+):
 
     """
 
@@ -9271,9 +9517,19 @@ def _start_cron_ticker(stop_event: threading.Event, adapters=None, loop=None, in
 
     once per hour.
 
+    While an external drain marker is active (``gateway.drain_control``), the
+    cron tick itself is skipped so updates/restarts do not start new scheduled
+    work; channel/cache maintenance keeps running. Already-running cron jobs
+    are not interrupted (design boundary — no forced kill). ``cron_tick_fn``
+    and ``drain_check`` are injectable for tests.
+
     """
 
-    from cron.scheduler import tick as cron_tick
+    if cron_tick_fn is None:
+        from cron.scheduler import tick as cron_tick_fn
+
+    if drain_check is None:
+        from gateway.drain_control import drain_requested as drain_check
 
     from gateway.platforms.base import cleanup_image_cache, cleanup_document_cache
 
@@ -9287,6 +9543,8 @@ def _start_cron_ticker(stop_event: threading.Event, adapters=None, loop=None, in
 
     CURATOR_EVERY = 60       # ticks — poll hourly (inner gate handles the real cadence)
 
+    drain_gate = _CronTickerDrainGate(drain_check)
+
     logger.info("Cron ticker started (interval=%ds)", interval)
 
     tick_count = 0
@@ -9295,7 +9553,8 @@ def _start_cron_ticker(stop_event: threading.Event, adapters=None, loop=None, in
 
         try:
 
-            cron_tick(verbose=False, adapters=adapters, loop=loop)
+            if drain_gate.allow_tick():
+                cron_tick_fn(verbose=False, adapters=adapters, loop=loop)
 
         except Exception as e:
 
@@ -10045,6 +10304,29 @@ async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = 
 
     _planned_stop_watcher_thread.start()
 
+    # Cross-process external drain (R-06): poll the drain marker so a request
+    # written by another process (or surviving a restart) takes effect even
+    # when no control-socket call reached this process.
+    _drain_control_watcher_stop = threading.Event()
+
+    _drain_control_watcher_thread = None
+
+    if callable(getattr(runner, "_apply_external_drain_state", None)):
+
+        _drain_control_watcher_thread = threading.Thread(
+
+            target=_run_drain_control_watcher,
+
+            args=(_drain_control_watcher_stop, runner),
+
+            daemon=True,
+
+            name="drain-control-watcher",
+
+        )
+
+        _drain_control_watcher_thread.start()
+
     # Claim the PID file BEFORE bringing up any platform adapters.
 
     # This closes the --replace race window: two concurrent `gateway run
@@ -10185,15 +10467,31 @@ async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = 
 
         notify_ready()
 
-        # Local control socket (identify/status) for CLI/updater tooling —
+        # Local control socket (identify/status/drain) for CLI/updater tooling —
 
         # best-effort; consumers fall back to the PID-file scan layer.
 
         try:
 
             from gateway.control_socket import start_control_socket
+            from gateway.drain_control import DrainControl
 
-            runner._control_socket = start_control_socket()
+            runner._control_socket = start_control_socket(
+                status_provider=lambda: {
+                    "active_background_tasks": runner._background_work_count()
+                },
+
+                drain_control=DrainControl(
+                    # Reconcile against the marker under the runner drain lock
+                    # instead of trusting the callback's snapshot: a delayed
+                    # on_change can never overwrite a newer transition (P2-4).
+                    on_change=getattr(
+                        runner, "_reconcile_external_drain_from_marker", None
+                    )
+                    or getattr(runner, "_apply_external_drain_state", None)
+                )
+
+            )
 
         except Exception as _cs_e:
 
@@ -10260,6 +10558,13 @@ async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = 
     _planned_stop_watcher_stop.set()
 
     _planned_stop_watcher_thread.join(timeout=2)
+
+    # Stop the external-drain marker watcher.
+    _drain_control_watcher_stop.set()
+
+    if _drain_control_watcher_thread is not None:
+
+        _drain_control_watcher_thread.join(timeout=2)
 
     # Close MCP server connections
 

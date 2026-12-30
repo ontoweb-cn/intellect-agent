@@ -1,0 +1,81 @@
+### intellect cron create --jitter-seconds 300
+Created job: e92942eb05b0
+  Name: HRR jitter smoke
+  Schedule: 0 9 * * *
+  Jitter: 300s
+  Next run: 2026-12-31T09:00:00+08:00
+
+### intellect cron list
+│                         Scheduled Jobs                                  │
+└─────────────────────────────────────────────────────────────────────────┘
+
+  e92942eb05b0 [active]
+    Name:      HRR jitter smoke
+    Schedule:  0 9 * * *
+    Repeat:    ∞
+    Jitter:    300s
+    Next run:  2026-12-31T09:00:00+08:00
+    Deliver:   local
+
+  ⚠  Gateway is not running — jobs won't fire automatically.
+
+### intellect gateway drain --reason smoke --json
+{
+  "action": "drain",
+  "already_draining": false,
+  "drain": {
+    "age_seconds": 0.001,
+    "drain_requested": true,
+    "draining": true,
+    "epoch_stale": false,
+    "expired": false,
+    "expires_at": "2026-12-30T04:29:42.006574+00:00",
+    "marker_present": true,
+    "max_age_seconds": 3600.0,
+    "principal": "cli",
+    "reason": "hrr smoke maintenance",
+    "requested_at": "2026-12-30T03:29:42.006574+00:00",
+    "timestamp_source": "requested_at"
+  },
+  "drain_requested": true,
+  "draining": true,
+  "expires_at": "2026-12-30T04:29:42.006574+00:00",
+  "ok": true,
+  "principal": "cli",
+  "reason": "hrr smoke maintenance",
+  "requested_at": "2026-12-30T03:29:42.006574+00:00",
+  "socket_available": false,
+  "via": "marker-fallback"
+}
+
+### intellect gateway status (external drain section)
+External drain:
+  ⏳ External drain active (source: drain marker)
+    Principal: cli
+    Reason: hrr smoke maintenance
+    Requested: 2026-12-30T03:29:42.006574+00:00
+    Expires: 2026-12-30T04:29:42.006574+00:00
+
+### intellect gateway drain-cancel --json
+  "drain": {
+    "age_seconds": null,
+    "drain_requested": false,
+    "draining": false,
+    "epoch_stale": false,
+    "expired": false,
+    "expires_at": null,
+    "marker_present": false,
+    "max_age_seconds": 3600.0,
+    "principal": null,
+    "reason": null,
+    "requested_at": null,
+    "timestamp_source": "none"
+  },
+  "drain_requested": false,
+  "draining": false,
+  "marker_removed": true,
+  "ok": true,
+  "socket_available": false,
+  "via": "marker-fallback",
+  "was_draining": true
+}

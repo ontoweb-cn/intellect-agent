@@ -1,0 +1,322 @@
+{
+  "initial_flow": {
+    "scenario": "initial_flow",
+    "endpoints": {
+      "base_url": "http://127.0.0.1:63814",
+      "resource_a": "http://127.0.0.1:63814/mcp-a",
+      "resource_b": "http://127.0.0.1:63814/mcp-b",
+      "callback": "http://127.0.0.1:63815/callback"
+    },
+    "protocol": {
+      "prm_requests": [
+        "/.well-known/oauth-protected-resource/mcp-a"
+      ],
+      "asm_requests": [
+        "/.well-known/oauth-authorization-server"
+      ],
+      "dcr_requests": 1,
+      "authorize_requests": [
+        {
+          "resource": "http://127.0.0.1:63814/mcp-a",
+          "client_id": "loopback-client-1",
+          "redirect_uri": "http://127.0.0.1:63815/callback",
+          "code_challenge_method": "S256",
+          "scope": "mcp:tools"
+        }
+      ],
+      "token_requests": [
+        {
+          "grant_type": "authorization_code",
+          "resource": "http://127.0.0.1:63814/mcp-a",
+          "pkce_verified": true,
+          "refresh_token_in": null,
+          "access_token": "at-1",
+          "refresh_token": "rt-1"
+        }
+      ],
+      "resource_requests": [
+        {
+          "path": "/mcp-a",
+          "status": 401,
+          "had_authorization": false
+        },
+        {
+          "path": "/mcp-a",
+          "status": 200,
+          "had_authorization": true
+        }
+      ]
+    },
+    "callback": {
+      "handler": "tools.mcp_oauth._wait_for_callback",
+      "served_by": "production",
+      "port": 63815,
+      "redirect_uri": "http://127.0.0.1:63815/callback",
+      "deliveries": [
+        {
+          "url": "http://127.0.0.1:63815/callback",
+          "port": 63815,
+          "status": 200,
+          "authorization_success_page": true,
+          "query_keys": [
+            "code",
+            "iss",
+            "scope",
+            "state"
+          ],
+          "iss": "http://127.0.0.1:63814",
+          "delivered_to_production_callback": true
+        }
+      ]
+    },
+    "storage": {
+      "token_resource": "http://127.0.0.1:63814/mcp-a",
+      "client_resource": "http://127.0.0.1:63814/mcp-a",
+      "meta_resource": "http://127.0.0.1:63814/mcp-a",
+      "access_token": "at-1",
+      "refresh_token": "rt-1",
+      "client_id": "loopback-client-1"
+    },
+    "checks": {
+      "prm_discovery": true,
+      "as_metadata_discovery": true,
+      "dynamic_client_registration": true,
+      "authorize_redirect_with_pkce": true,
+      "production_callback_listener_served": true,
+      "callback_state_and_iss_validated": true,
+      "token_exchange": true,
+      "bearer_authorized_resource": true,
+      "url_bound_token_client_meta": true,
+      "cross_url_token_ignored_without_deleting": true
+    }
+  },
+  "refresh_flow": {
+    "scenario": "refresh_flow",
+    "endpoints": {
+      "base_url": "http://127.0.0.1:63889",
+      "resource_a": "http://127.0.0.1:63889/mcp-a",
+      "callback": "http://127.0.0.1:63890/callback"
+    },
+    "protocol": {
+      "prm_requests": [
+        "/.well-known/oauth-protected-resource/mcp-a"
+      ],
+      "asm_requests": [
+        "/.well-known/oauth-authorization-server"
+      ],
+      "dcr_requests": 1,
+      "authorize_requests": [
+        {
+          "resource": "http://127.0.0.1:63889/mcp-a",
+          "client_id": "loopback-client-1",
+          "redirect_uri": "http://127.0.0.1:63890/callback",
+          "code_challenge_method": "S256",
+          "scope": "mcp:tools"
+        }
+      ],
+      "token_requests": [
+        {
+          "grant_type": "authorization_code",
+          "resource": "http://127.0.0.1:63889/mcp-a",
+          "pkce_verified": true,
+          "refresh_token_in": null,
+          "access_token": "at-1",
+          "refresh_token": "rt-1"
+        },
+        {
+          "grant_type": "refresh_token",
+          "resource": "http://127.0.0.1:63889/mcp-a",
+          "pkce_verified": null,
+          "refresh_token_in": "rt-1",
+          "access_token": "at-2",
+          "refresh_token": "rt-2"
+        }
+      ],
+      "resource_requests": [
+        {
+          "path": "/mcp-a",
+          "status": 401,
+          "had_authorization": false
+        },
+        {
+          "path": "/mcp-a",
+          "status": 200,
+          "had_authorization": true
+        },
+        {
+          "path": "/mcp-a",
+          "status": 200,
+          "had_authorization": true
+        }
+      ]
+    },
+    "callback": {
+      "handler": "tools.mcp_oauth._wait_for_callback",
+      "served_by": "production",
+      "port": 63890,
+      "redirect_uri": "http://127.0.0.1:63890/callback",
+      "deliveries": [
+        {
+          "url": "http://127.0.0.1:63890/callback",
+          "port": 63890,
+          "status": 200,
+          "authorization_success_page": true,
+          "query_keys": [
+            "code",
+            "iss",
+            "scope",
+            "state"
+          ],
+          "iss": "http://127.0.0.1:63889",
+          "delivered_to_production_callback": true
+        }
+      ]
+    },
+    "refresh": {
+      "refresh_token_in": "rt-1",
+      "new_access_token": "at-2",
+      "new_refresh_token": "rt-2",
+      "reused_cached_client_and_metadata": true,
+      "no_rediscovery_or_reauth": true
+    },
+    "checks": {
+      "cold_load_expired_token": true,
+      "production_callback_listener_served": true,
+      "callback_state_and_iss_validated": true,
+      "real_http_refresh_grant": true,
+      "refresh_token_rotation_persisted": true,
+      "intellect_resource_preserved": true,
+      "no_re_registration_or_authorize": true
+    }
+  },
+  "url_switch_flow": {
+    "scenario": "url_switch_flow",
+    "endpoints": {
+      "base_url": "http://127.0.0.1:63901",
+      "resource_a": "http://127.0.0.1:63901/mcp-a",
+      "resource_b": "http://127.0.0.1:63901/mcp-b",
+      "callback": "http://127.0.0.1:63909/callback"
+    },
+    "protocol": {
+      "prm_requests": [
+        "/.well-known/oauth-protected-resource/mcp-a",
+        "/.well-known/oauth-protected-resource/mcp-b"
+      ],
+      "asm_requests": [
+        "/.well-known/oauth-authorization-server",
+        "/.well-known/oauth-authorization-server"
+      ],
+      "dcr_requests": 2,
+      "authorize_requests": [
+        {
+          "resource": "http://127.0.0.1:63901/mcp-a",
+          "client_id": "loopback-client-1",
+          "redirect_uri": "http://127.0.0.1:63902/callback",
+          "code_challenge_method": "S256",
+          "scope": "mcp:tools"
+        },
+        {
+          "resource": "http://127.0.0.1:63901/mcp-b",
+          "client_id": "loopback-client-2",
+          "redirect_uri": "http://127.0.0.1:63909/callback",
+          "code_challenge_method": "S256",
+          "scope": "mcp:tools"
+        }
+      ],
+      "token_requests": [
+        {
+          "grant_type": "authorization_code",
+          "resource": "http://127.0.0.1:63901/mcp-a",
+          "pkce_verified": true,
+          "refresh_token_in": null,
+          "access_token": "at-1",
+          "refresh_token": "rt-1"
+        },
+        {
+          "grant_type": "authorization_code",
+          "resource": "http://127.0.0.1:63901/mcp-b",
+          "pkce_verified": true,
+          "refresh_token_in": null,
+          "access_token": "at-2",
+          "refresh_token": "rt-2"
+        }
+      ],
+      "resource_requests": [
+        {
+          "path": "/mcp-a",
+          "status": 401,
+          "had_authorization": false
+        },
+        {
+          "path": "/mcp-a",
+          "status": 200,
+          "had_authorization": true
+        },
+        {
+          "path": "/mcp-b",
+          "status": 401,
+          "had_authorization": false
+        },
+        {
+          "path": "/mcp-b",
+          "status": 200,
+          "had_authorization": true
+        }
+      ]
+    },
+    "callback": {
+      "handler": "tools.mcp_oauth._wait_for_callback",
+      "served_by": "production",
+      "port": 63909,
+      "redirect_uri": "http://127.0.0.1:63909/callback",
+      "deliveries": [
+        {
+          "url": "http://127.0.0.1:63909/callback",
+          "port": 63909,
+          "status": 200,
+          "authorization_success_page": true,
+          "query_keys": [
+            "code",
+            "iss",
+            "scope",
+            "state"
+          ],
+          "iss": "http://127.0.0.1:63901",
+          "delivered_to_production_callback": true
+        }
+      ]
+    },
+    "url_switch": {
+      "old_url": "http://127.0.0.1:63901/mcp-a",
+      "old_access_token": "at-1",
+      "old_client_id": "loopback-client-1",
+      "new_url": "http://127.0.0.1:63901/mcp-b",
+      "new_access_token": "at-2",
+      "new_client_id": "loopback-client-2",
+      "old_token_sent_to_new_url": false,
+      "full_reauth_for_new_url": true
+    },
+    "checks": {
+      "url_mismatch_ignored_old_token_client_meta": true,
+      "old_files_preserved_before_new_auth": true,
+      "no_old_bearer_to_new_resource": true,
+      "production_callback_listener_served": true,
+      "callback_state_and_iss_validated": true,
+      "fresh_dcr_authorize_token_for_new_url": true,
+      "storage_rebound_to_new_url": true
+    }
+  },
+  "environment": {
+    "mcp_sdk": "installed",
+    "http_client": "httpx2",
+    "loopback_only": true,
+    "external_network": false,
+    "browser_ui_replaced": true,
+    "callback_handler": "production (_wait_for_callback + _make_callback_handler)",
+    "paste_fallback_exercised": false
+  },
+  "status": "passed",
+  "ran_at_utc": "2026-12-30T05:11:39Z",
+  "duration_seconds": 2.977,
+  "runner": "tests/e2e-tests/results/hermes-ref-hardening/r02_loopback_oauth_acceptance.py"
+}

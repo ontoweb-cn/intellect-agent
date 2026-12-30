@@ -1,0 +1,88 @@
+▶ running per-file parallel test suite via run_tests_parallel.py
+  (TZ=UTC LANG=C.UTF-8 PYTHONHASHSEED=0; clean env)
+Discovered 65 test files (0 tests) under ['tests/agent/test_tool_attempts.py', 'tests/agent/test_tool_attempt_fail_closed.py', 'tests/tools/test_tool_attempt_direct_calls.py', 'tests/agent/test_context_engine_contract.py', 'tests/agent/test_context_engine.py', 'tests/agent/test_context_engine_host_contract.py', 'tests/run_agent/test_compression_feasibility.py', 'tests/agent/test_context_compressor.py', 'tests/agent/test_memory_write_bridge.py', 'tests/tools/test_memory_tool.py', 'tests/cron/test_cron_jitter.py', 'tests/test_intellect_state.py', 'tests/state', 'tests/plugins/platforms/test_api_server_session_pagination.py', 'tests/webui', 'tests/intellect_cli/test_gateway_drain_cli.py', 'tests/intellect_cli/test_cron_jitter_cli.py', 'tests/gateway/test_control_socket_drain.py', 'tests/gateway/test_control_socket.py', 'tests/gateway/test_drain_marker_hardening.py', 'tests/gateway/test_drain_runner_fixes.py', 'tests/gateway/test_kanban_drain.py', 'tests/gateway/test_control_socket_hardening.py', 'tests/gateway/test_background_work_drain.py', 'tests/gateway/test_restart_resume_pending.py', 'tests/tools/test_mcp_oauth.py', 'tests/tools/test_mcp_oauth_resource_binding.py', 'tests/tools/test_mcp_oauth_client_meta_binding.py', 'tests/tools/test_mcp_oauth_loopback_e2e.py', 'tests/tools/test_mcp_oauth_integration.py', 'tests/tools/test_mcp_oauth_manager.py', 'tests/intellect_cli/test_mcp_catalog.py', 'tests/intellect_cli/test_mcp_config.py']; running with -j 16
+[  0.0% |     0/0 | ✓27 | ✗ 0] ✓ tests/agent/test_tool_attempts.py (27✓, 6.2s)
+[  0.0% |     0/0 | ✓35 | ✗ 0] ✓ tests/gateway/test_background_work_drain.py (8✓, 6.3s)
+[  0.0% |     0/0 | ✓67 | ✗ 0] ✓ tests/agent/test_memory_write_bridge.py (32✓, 6.5s)
+[  0.0% |     0/0 | ✓86 | ✗ 0] ✓ tests/agent/test_context_engine.py (19✓, 6.5s)
+[  0.0% |     0/0 | ✓143 | ✗  0] ✓ tests/gateway/test_kanban_drain.py (57✓, 6.9s)
+[  0.0% |     0/0 | ✓153 | ✗  0] ✓ tests/agent/test_context_engine_host_contract.py (10✓, 8.2s)
+[  0.0% |     0/0 | ✓198 | ✗  0] ✓ tests/cron/test_cron_jitter.py (45✓, 8.3s)
+[  0.0% |     0/0 | ✓223 | ✗  0] ✓ tests/gateway/test_drain_marker_hardening.py (25✓, 8.5s)
+[  0.0% |     0/0 | ✓228 | ✗  0] ✓ tests/gateway/test_control_socket_hardening.py (5✓, 8.7s)
+[  0.0% |     0/0 | ✓245 | ✗  0] ✓ tests/gateway/test_drain_runner_fixes.py (17✓, 9.3s)
+[  0.0% |     0/0 | ✓252 | ✗  0] ✓ tests/plugins/platforms/test_api_server_session_pagination.py (7✓, 3.9s)
+[  0.0% |     0/0 | ✓264 | ✗  0] ✓ tests/state/test_state_pagination_cursors.py (12✓, 3.7s)
+[  0.0% |     0/0 | ✓279 | ✗  0] ✓ tests/state/test_tool_attempts_state_db.py (15✓, 4.1s)
+[  0.0% |     0/0 | ✓297 | ✗  0] ✓ tests/intellect_cli/test_cron_jitter_cli.py (18✓, 8.1s)
+[  0.0% |     0/0 | ✓307 | ✗  0] ✓ tests/gateway/test_control_socket.py (10✓, 15.3s)
+[  0.0% |     0/0 | ✓372 | ✗  0] ✓ tests/agent/test_context_engine_contract.py (65✓, 20.1s)
+[  0.0% |     0/0 | ✓400 | ✗  0] ✓ tests/tools/test_mcp_oauth_client_meta_binding.py (28✓, 10.4s)
+[  0.0% |     0/0 | ✓407 | ✗  0] ✓ tests/tools/test_mcp_oauth_manager.py (7✓, 8.6s)
+[  0.0% |     0/0 | ✓485 | ✗  0] ✓ tests/tools/test_mcp_oauth.py (78✓, 14.3s)
+[  0.0% |     0/0 | ✓518 | ✗  0] ✓ tests/gateway/test_control_socket_drain.py (33✓, 24.3s)
+[  0.0% |     0/0 | ✓523 | ✗  0] ✓ tests/tools/test_mcp_oauth_integration.py (5✓, 12.6s)
+[  0.0% |     0/0 | ✓528 | ✗  0] ✓ tests/tools/test_mcp_oauth_loopback_e2e.py (5✓, 12.6s)
+[  0.0% |     0/0 | ✓575 | ✗  0] ✓ tests/intellect_cli/test_mcp_catalog.py (47✓, 19.3s)
+[  0.0% |     0/0 | ✓614 | ✗  0] ✓ tests/tools/test_mcp_oauth_resource_binding.py (39✓, 11.1s)
+[  0.0% |     0/0 | ✓696 | ✗  0] ✓ tests/intellect_cli/test_mcp_config.py (82✓, 20.4s)
+[  0.0% |     0/0 | ✓706 | ✗  0] ✓ tests/webui/test_activity_scene_journal.py (10✓, 3.8s)
+[  0.0% |     0/0 | ✓772 | ✗  0] ✓ tests/gateway/test_restart_resume_pending.py (66✓, 27.6s)
+[  0.0% |     0/0 | ✓791 | ✗  0] ✓ tests/run_agent/test_compression_feasibility.py (19✓, 19.7s)
+[  0.0% |     0/0 | ✓874 | ✗  0] ✓ tests/tools/test_memory_tool.py (83✓, 8.3s)
+[  0.0% |     0/0 | ✓877 | ✗  0] ✓ tests/webui/test_gateway_panel_assets.py (3✓, 2.8s)
+[  0.0% |     0/0 | ✓887 | ✗  0] ✓ tests/webui/test_activity_scene_contract.py (10✓, 7.4s)
+[  0.0% |     0/0 | ✓950 | ✗  0] ✓ tests/intellect_cli/test_gateway_drain_cli.py (63✓, 24.4s)
+[  0.0% |     0/0 | ✓955 | ✗  0] ✓ tests/webui/test_importable_agent_session_rows_pagination.py (5✓, 3.6s)
+[  0.0% |     0/0 | ✓963 | ✗  0] ✓ tests/webui/test_importable_session_prefix_closure.py (8✓, 3.4s)
+[  0.0% |     0/0 | ✓969 | ✗  0] ✓ tests/webui/test_deferred_worklog.py (6✓, 7.1s)
+[  0.0% |     0/0 | ✓977 | ✗  0] ✓ tests/webui/test_agents_api_alias.py (8✓, 9.6s)
+[  0.0% |     0/0 | ✓984 | ✗  0] ✓ tests/webui/test_session_message_frontend_contract.py (7✓, 3.2s)
+[  0.0% |     0/0 | ✓995 | ✗  0] ✓ tests/webui/test_compression_exhausted.py (11✓, 10.1s)
+[  0.0% |     0/0 | ✓999 | ✗  0] ✓ tests/webui/test_session_navigation_contract.py (4✓, 3.2s)
+[  0.0% |     0/0 | ✓1004 | ✗   0] ✓ tests/webui/test_import_refresh_uid_compat.py (5✓, 9.6s)
+[  0.0% |     0/0 | ✓1019 | ✗   0] ✓ tests/webui/test_gateway_lifecycle_and_wakeup.py (15✓, 11.5s)
+[  0.0% |     0/0 | ✓1024 | ✗   0] ✓ tests/webui/test_members_api_thin.py (5✓, 8.9s)
+[  0.0% |     0/0 | ✓1037 | ✗   0] ✓ tests/webui/test_sessions_frontend_pagination.py (13✓, 4.4s)
+[  0.0% |     0/0 | ✓1040 | ✗   0] ✓ tests/webui/test_members_security.py (3✓, 11.8s)
+[  0.0% |     0/0 | ✓1048 | ✗   0] ✓ tests/webui/test_server_resilience.py (8✓, 11.7s)
+[  0.0% |     0/0 | ✓1052 | ✗   0] ✓ tests/webui/test_session_message_merge_review.py (4✓, 10.4s)
+[  0.0% |     0/0 | ✓1286 | ✗   0] ✓ tests/test_intellect_state.py (234✓ 2s, 35.1s)
+[  0.0% |     0/0 | ✓1305 | ✗   0] ✓ tests/webui/test_session_message_cursor.py (19✓, 12.4s)
+[  0.0% |     0/0 | ✓1310 | ✗   0] ✓ tests/webui/test_available_models_picker_groups.py (5✓, 19.4s)
+[  0.0% |     0/0 | ✓1315 | ✗   0] ✓ tests/webui/test_trusted_proxy.py (5✓, 2.9s)
+[  0.0% |     0/0 | ✓1323 | ✗   0] ✓ tests/webui/test_turn_navigator_contract.py (8✓, 2.7s)
+[  0.0% |     0/0 | ✓1333 | ✗   0] ✓ tests/webui/test_turn_outline.py (10✓, 2.5s)
+[  0.0% |     0/0 | ✓1341 | ✗   0] ✓ tests/webui/test_transcript_virtual_window.py (8✓, 7.3s)
+[  0.0% |     0/0 | ✓1345 | ✗   0] ✓ tests/webui/test_stale_workspace_recovery.py (4✓, 8.6s)
+[  0.0% |     0/0 | ✓1366 | ✗   0] ✓ tests/webui/test_session_sse_resume.py (21✓, 11.2s)
+[  0.0% |     0/0 | ✓1380 | ✗   0] ✓ tests/webui/test_sessions_cursor_pagination.py (14✓, 10.9s)
+[  0.0% |     0/0 | ✓1384 | ✗   0] ✓ tests/webui/test_transparent_stream_contract.py (4✓, 5.0s)
+[  0.0% |     0/0 | ✓1395 | ✗   0] ✓ tests/webui/test_stream_channel_bounds.py (11✓, 9.6s)
+[  0.0% |     0/0 | ✓1403 | ✗   0] ✓ tests/webui/test_update_channel.py (8✓, 4.4s)
+[  0.0% |     0/0 | ✓1438 | ✗   0] ✓ tests/webui/test_workspace_anchored_io.py (35✓, 4.3s)
+[  0.0% |     0/0 | ✓1443 | ✗   0] ✓ tests/webui/test_w11_single_user_hygiene.py (5✓, 4.7s)
+[  0.0% |     0/0 | ✓1476 | ✗   0] ✓ tests/webui/test_gateway_platform_config.py (33✓, 21.3s)
+[  0.0% |     0/0 | ✓1486 | ✗   0] ✓ tests/tools/test_tool_attempt_direct_calls.py (10✓, 28.8s)
+[  0.0% |     0/0 | ✓1577 | ✗   0] ✓ tests/agent/test_context_compressor.py (91✓, 54.4s)
+[  0.0% |     0/0 | ✓1607 | ✗   0] ✓ tests/agent/test_tool_attempt_fail_closed.py (30✓, 64.1s)
+
+=== Summary: 65 files, 1607 tests passed, 0 failed (0% complete) in 64.1s (16 workers) ===
+  Durations cached to test_durations.json (65 files)
+
+=== Per-file subprocess time distribution ===
+  Files:   65
+  Total subprocess CPU-wall: 776.3s  (runner wall: 64.1s, parallelism: 16x)
+  P50: 8.65s  P90: 24.25s  P95: 28.82s  P99: 64.11s  Max: 64.11s
+  <1s: 0 files (0%)  <2s: 0 files (0%)
+  Top 10 slowest:
+     64.11s  tests/agent/test_tool_attempt_fail_closed.py
+     54.40s  tests/agent/test_context_compressor.py
+     35.09s  tests/test_intellect_state.py
+     28.82s  tests/tools/test_tool_attempt_direct_calls.py
+     27.61s  tests/gateway/test_restart_resume_pending.py
+     24.44s  tests/intellect_cli/test_gateway_drain_cli.py
+     24.25s  tests/gateway/test_control_socket_drain.py
+     21.35s  tests/webui/test_gateway_platform_config.py
+     20.36s  tests/intellect_cli/test_mcp_config.py
+     20.05s  tests/agent/test_context_engine_contract.py

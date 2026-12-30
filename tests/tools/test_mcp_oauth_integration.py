@@ -45,6 +45,7 @@ async def test_external_refresh_picked_up_without_restart(tmp_path, monkeypatch)
         "token_type": "Bearer",
         "expires_in": 3600,
         "refresh_token": "OLD_REFRESH",
+        "intellect_resource": "https://example.com/mcp",
     }))
     client_info_file.write_text(json.dumps({
         "client_id": "test-client",
@@ -52,6 +53,7 @@ async def test_external_refresh_picked_up_without_restart(tmp_path, monkeypatch)
         "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"],
         "token_endpoint_auth_method": "none",
+        "intellect_resource": "https://example.com/mcp",
     }))
 
     mgr = MCPOAuthManager()
@@ -79,6 +81,7 @@ async def test_external_refresh_picked_up_without_restart(tmp_path, monkeypatch)
         "token_type": "Bearer",
         "expires_in": 3600,
         "refresh_token": "NEW_REFRESH",
+        "intellect_resource": "https://example.com/mcp",
     }))
     os.utime(tokens_file, (future_mtime, future_mtime))
 

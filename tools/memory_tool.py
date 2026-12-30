@@ -23,15 +23,17 @@ Design:
 - Frozen snapshot pattern: system prompt is stable, tool responses show live state
 """
 
+import hashlib
 import json
 import logging
 import os
 import tempfile
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
 from intellect_constants import get_intellect_home
-from typing import Dict, Any, List, Optional
+from typing import Callable, Dict, Any, List, Optional
 
 from utils import atomic_replace
 
@@ -49,6 +51,8 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 MAX_BATCH_OPERATIONS = 64
+_UNCHANGED_ADD_MESSAGE = "Entry already exists (no duplicate added)."
+_UNCHANGED_REPLACE_MESSAGE = "Entry already matches the requested content (unchanged)."
 
 # Where memory files live — resolved dynamically so profile overrides
 # (INTELLECT_HOME env var changes) are always respected.  The old module-level
@@ -168,6 +172,10 @@ class MemoryStore:
         self.user_entries: List[str] = []
         self.memory_char_limit = memory_char_limit
         self.user_char_limit = user_char_limit
+        # Guards in-memory entry state across commit/rollback. Lock order is
+        # file lock -> state lock; committed_version only ever takes the state
+        # lock, so readers never observe an uncommitted intermediate state.
+        self._state_lock = threading.RLock()
         # Pre-compute mem_dir once to avoid repeated load_config() calls
         self._mem_dir: Path = get_memory_dir()
         # Frozen snapshot for system prompt -- set once at load_from_disk()
@@ -192,24 +200,27 @@ class MemoryStore:
         stable for the entire session (prefix-cache invariant holds).
         """
         self._mem_dir.mkdir(parents=True, exist_ok=True)
-        self.memory_entries = self._read_file(self._mem_dir / "MEMORY.md")
-        self.user_entries = self._read_file(self._mem_dir / "USER.md")
-
         # Deduplicate entries (preserves order, keeps first occurrence)
-        self.memory_entries = list(dict.fromkeys(self.memory_entries))
-        self.user_entries = list(dict.fromkeys(self.user_entries))
+        memory_entries = list(
+            dict.fromkeys(self._read_file(self._mem_dir / "MEMORY.md"))
+        )
+        user_entries = list(dict.fromkeys(self._read_file(self._mem_dir / "USER.md")))
 
         # Sanitize entries for the system-prompt snapshot only.  Live state
         # (memory_entries / user_entries) keeps the raw text so the user
         # can see + remove poisoned entries via the memory tool.
-        sanitized_memory = self._sanitize_entries_for_snapshot(self.memory_entries, "MEMORY.md")
-        sanitized_user = self._sanitize_entries_for_snapshot(self.user_entries, "USER.md")
+        sanitized_memory = self._sanitize_entries_for_snapshot(memory_entries, "MEMORY.md")
+        sanitized_user = self._sanitize_entries_for_snapshot(user_entries, "USER.md")
 
         # Capture frozen snapshot for system prompt injection
-        self._system_prompt_snapshot = {
+        snapshot = {
             "memory": self._render_block("memory", sanitized_memory),
             "user": self._render_block("user", sanitized_user),
         }
+        with self._state_lock:
+            self.memory_entries = memory_entries
+            self.user_entries = user_entries
+            self._system_prompt_snapshot = snapshot
 
     @staticmethod
     def _sanitize_entries_for_snapshot(entries: List[str], filename: str) -> List[str]:
@@ -310,18 +321,37 @@ class MemoryStore:
     def save_to_disk(self, target: str):
         """Persist entries to the appropriate file. Called after every mutation."""
         self._mem_dir.mkdir(parents=True, exist_ok=True)
-        self._write_file(self._path_for(target), self._entries_for(target))
+        with self._state_lock:
+            entries = list(self._entries_for(target))
+            self._write_file(self._path_for(target), entries)
 
     def _entries_for(self, target: str) -> List[str]:
-        if target == "user":
-            return self.user_entries
-        return self.memory_entries
+        with self._state_lock:
+            if target == "user":
+                return self.user_entries
+            return self.memory_entries
+
+    def committed_version(self, target: str) -> str:
+        """Content version of *target*'s committed entries.
+
+        Equal text yields an equal version in any process.  External memory
+        providers can use it to tell a real committed change from a refused or
+        unchanged write.
+
+        Computed under the state lock: while a commit is writing to disk (or
+        rolling back after a failed write), readers block and then see either
+        the fully committed new state or the restored previous state.
+        """
+        with self._state_lock:
+            joined = ENTRY_DELIMITER.join(self._entries_for(target))
+            return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
 
     def _set_entries(self, target: str, entries: List[str]):
-        if target == "user":
-            self.user_entries = entries
-        else:
-            self.memory_entries = entries
+        with self._state_lock:
+            if target == "user":
+                self.user_entries = entries
+            else:
+                self.memory_entries = entries
 
     def _char_count(self, target: str) -> int:
         entries = self._entries_for(target)
@@ -333,6 +363,79 @@ class MemoryStore:
         if target == "user":
             return self.user_char_limit
         return self.memory_char_limit
+
+    def _commit_target(self, target: str, new_entries: List[str]) -> None:
+        """Persist *new_entries*, exposing them as committed state only on success."""
+        with self._state_lock:
+            previous = self._entries_for(target)
+            self._set_entries(target, new_entries)
+            try:
+                self.save_to_disk(target)
+            except BaseException:
+                self._set_entries(target, previous)
+                raise
+
+    def _commit_batch(
+        self,
+        targets: List[str],
+        originals: Dict[str, List[str]],
+        working: Dict[str, List[str]],
+        changed_targets: set[str],
+    ) -> None:
+        """Commit batch entries across memory and disk, rolling both back on failure.
+
+        Caller holds the file locks for *targets*. The in-memory switch, every
+        disk save and any rollback run under the state lock, so a concurrent
+        ``committed_version`` reader only sees the pre-batch or post-batch
+        state, never a half-written mix. Original file bytes (or absence) are
+        captured for every changed target before writing; if a later target
+        fails to save, already-written files and in-memory entries are restored.
+        """
+        ordered_changed = [t for t in targets if t in changed_targets]
+        backups: Dict[str, Optional[bytes]] = {}
+        for target in ordered_changed:
+            path = self._path_for(target)
+            try:
+                backups[target] = path.read_bytes() if path.exists() else None
+            except OSError as exc:
+                raise RuntimeError(
+                    f"Failed to back up memory file {path}: {exc}"
+                ) from exc
+
+        with self._state_lock:
+            for target in targets:
+                self._set_entries(target, working[target])
+            attempted: List[str] = []
+            try:
+                for target in ordered_changed:
+                    attempted.append(target)
+                    self.save_to_disk(target)
+            except BaseException:
+                for target in targets:
+                    self._set_entries(target, originals[target])
+                for target in reversed(attempted):
+                    try:
+                        self._restore_file_backup(target, backups[target])
+                    except Exception as exc:
+                        logger.warning(
+                            "Failed to restore memory file for target '%s' after "
+                            "batch write failure: %s",
+                            target,
+                            exc,
+                            exc_info=True,
+                        )
+                raise
+
+    def _restore_file_backup(self, target: str, backup: Optional[bytes]) -> None:
+        """Restore a target file to pre-batch bytes, or remove it if it was absent."""
+        path = self._path_for(target)
+        if backup is None:
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+            return
+        self._write_bytes_atomic(path, backup)
 
     def add(self, target: str, content: str) -> Dict[str, Any]:
         """Append a new entry. Returns error if it would exceed the char limit."""
@@ -359,7 +462,11 @@ class MemoryStore:
 
             # Reject exact duplicates
             if content in entries:
-                return self._success_response(target, "Entry already exists (no duplicate added).")
+                return self._success_response(
+                    target,
+                    _UNCHANGED_ADD_MESSAGE,
+                    unchanged=True,
+                )
 
             # Calculate what the new total would be
             new_entries = entries + [content]
@@ -378,14 +485,17 @@ class MemoryStore:
                     "usage": f"{current:,}/{limit:,}",
                 }
 
-            entries.append(content)
-            self._set_entries(target, entries)
-            self.save_to_disk(target)
+            self._commit_target(target, new_entries)
 
         return self._success_response(target, "Entry added.")
 
     def replace(self, target: str, old_text: str, new_content: str) -> Dict[str, Any]:
-        """Find entry containing old_text substring, replace it with new_content."""
+        """Find entry containing old_text substring, replace it with new_content.
+
+        Replacing an entry's text with the same text is a successful no-op:
+        ``unchanged=True`` is returned, nothing is written to disk and external
+        memory providers are not notified.
+        """
         old_text = old_text.strip()
         new_content = new_content.strip()
         if not old_text:
@@ -422,6 +532,12 @@ class MemoryStore:
                 # All identical -- safe to replace just the first
 
             idx = matches[0][0]
+            if entries[idx] == new_content:
+                return self._success_response(
+                    target,
+                    _UNCHANGED_REPLACE_MESSAGE,
+                    unchanged=True,
+                )
             limit = self._char_limit(target)
 
             # Check that replacement doesn't blow the budget
@@ -438,9 +554,7 @@ class MemoryStore:
                     ),
                 }
 
-            entries[idx] = new_content
-            self._set_entries(target, entries)
-            self.save_to_disk(target)
+            self._commit_target(target, test_entries)
 
         return self._success_response(target, "Entry replaced.")
 
@@ -474,22 +588,29 @@ class MemoryStore:
                 # All identical -- safe to remove just the first
 
             idx = matches[0][0]
-            entries.pop(idx)
-            self._set_entries(target, entries)
-            self.save_to_disk(target)
+            new_entries = entries.copy()
+            new_entries.pop(idx)
+            self._commit_target(target, new_entries)
 
         return self._success_response(target, "Entry removed.")
 
     @staticmethod
-    def _simulate_add(entries: List[str], content: str, limit: int) -> tuple[List[str], Optional[Dict[str, Any]]]:
+    def _simulate_add(
+        entries: List[str], content: str, limit: int,
+    ) -> tuple[List[str], Optional[Dict[str, Any]], bool]:
+        """Return ``(new_entries, error, unchanged)`` for a batch add.
+
+        A duplicate add is an unchanged success (no error) so it does not
+        fail the rest of the batch.
+        """
         content = content.strip()
         if not content:
-            return entries, {"success": False, "error": "Content cannot be empty."}
+            return entries, {"success": False, "error": "Content cannot be empty."}, False
         scan_error = _scan_memory_content(content)
         if scan_error:
-            return entries, {"success": False, "error": scan_error}
+            return entries, {"success": False, "error": scan_error}, False
         if content in entries:
-            return entries, {"success": False, "error": "Entry already exists (no duplicate added)."}
+            return entries, None, True
         new_entries = entries + [content]
         new_total = len(ENTRY_DELIMITER.join(new_entries))
         if new_total > limit:
@@ -501,28 +622,33 @@ class MemoryStore:
                     f"Adding this entry ({len(content)} chars) would exceed the limit. "
                     f"Replace or remove existing entries first."
                 ),
-            }
-        return new_entries, None
+            }, False
+        return new_entries, None, False
 
     @staticmethod
     def _simulate_replace(
         entries: List[str], old_text: str, new_content: str, limit: int,
-    ) -> tuple[List[str], Optional[Dict[str, Any]]]:
+    ) -> tuple[List[str], Optional[Dict[str, Any]], bool]:
+        """Return ``(new_entries, error, unchanged)`` for a batch replace.
+
+        A same-text replace is an unchanged success (no error) so it does not
+        fail the rest of the batch and does not mark the target as changed.
+        """
         old_text = old_text.strip()
         new_content = new_content.strip()
         if not old_text:
-            return entries, {"success": False, "error": "old_text cannot be empty."}
+            return entries, {"success": False, "error": "old_text cannot be empty."}, False
         if not new_content:
             return entries, {
                 "success": False,
                 "error": "new_content cannot be empty. Use 'remove' to delete entries.",
-            }
+            }, False
         scan_error = _scan_memory_content(new_content)
         if scan_error:
-            return entries, {"success": False, "error": scan_error}
+            return entries, {"success": False, "error": scan_error}, False
         matches = [(i, e) for i, e in enumerate(entries) if old_text in e]
         if not matches:
-            return entries, {"success": False, "error": f"No entry matched '{old_text}'."}
+            return entries, {"success": False, "error": f"No entry matched '{old_text}'."}, False
         if len(matches) > 1:
             unique_texts = {e for _, e in matches}
             if len(unique_texts) > 1:
@@ -531,8 +657,10 @@ class MemoryStore:
                     "success": False,
                     "error": f"Multiple entries matched '{old_text}'. Be more specific.",
                     "matches": previews,
-                }
+                }, False
         idx = matches[0][0]
+        if entries[idx] == new_content:
+            return entries, None, True
         test_entries = entries.copy()
         test_entries[idx] = new_content
         new_total = len(ENTRY_DELIMITER.join(test_entries))
@@ -543,8 +671,8 @@ class MemoryStore:
                     f"Replacement would put memory at {new_total:,}/{limit:,} chars. "
                     f"Shorten the new content or remove other entries first."
                 ),
-            }
-        return test_entries, None
+            }, False
+        return test_entries, None, False
 
     @staticmethod
     def _simulate_remove(entries: List[str], old_text: str) -> tuple[List[str], Optional[Dict[str, Any]]]:
@@ -568,7 +696,14 @@ class MemoryStore:
         return test_entries, None
 
     def apply_batch(self, operations: List[Dict[str, Any]]) -> Dict[str, Any]:
-        """Apply multiple memory operations atomically (all succeed or none persist)."""
+        """Apply multiple memory operations atomically (all succeed or none persist).
+
+        No-op operations (duplicate add, replace that would rewrite an entry
+        with identical text) are reported as unchanged, do not mark their
+        target as changed and do not notify external providers. If a write to a
+        later target fails, in-memory entries and any target files already
+        written in this batch are restored to their pre-batch state.
+        """
         if not operations:
             return {"success": False, "error": "operations cannot be empty."}
         if len(operations) > MAX_BATCH_OPERATIONS:
@@ -617,30 +752,38 @@ class MemoryStore:
                 if bak:
                     return _drift_error(self._path_for(target), bak)
 
-            working: Dict[str, List[str]] = {
+            originals: Dict[str, List[str]] = {
                 t: list(self._entries_for(t)) for t in targets
             }
+            working: Dict[str, List[str]] = {
+                t: list(entries) for t, entries in originals.items()
+            }
             results: List[Dict[str, Any]] = []
+            unchanged_operations: List[int] = []
+            changed_targets: set[str] = set()
 
             for op in parsed:
                 target = op["target"]
                 entries = working[target]
                 limit = self._char_limit(target)
                 err: Optional[Dict[str, Any]] = None
+                op_unchanged = False
 
                 if op["action"] == "add":
                     if not op.get("content"):
                         err = {"success": False, "error": "Content is required for 'add' action."}
                         new_entries = entries
                     else:
-                        new_entries, err = self._simulate_add(entries, op["content"], limit)
+                        new_entries, err, op_unchanged = self._simulate_add(
+                            entries, op["content"], limit,
+                        )
                 elif op["action"] == "replace":
                     if not op.get("old_text"):
                         err = {"success": False, "error": "old_text is required for 'replace' action."}
                     elif not op.get("content"):
                         err = {"success": False, "error": "content is required for 'replace' action."}
                     else:
-                        new_entries, err = self._simulate_replace(
+                        new_entries, err, op_unchanged = self._simulate_replace(
                             entries, op["old_text"], op["content"], limit,
                         )
                 else:
@@ -662,17 +805,26 @@ class MemoryStore:
                     }
 
                 working[target] = new_entries
-                results.append({
+                item: Dict[str, Any] = {
                     "index": op["index"],
                     "action": op["action"],
                     "target": target,
                     "success": True,
                     "message": f"{op['action']} on {target} ok",
-                })
+                }
+                if op_unchanged:
+                    # 1-based index list mirrors Hermes' unchanged_operations.
+                    unchanged_operations.append(op["index"] + 1)
+                    item["unchanged"] = True
+                    if op["action"] == "replace":
+                        item["message"] = _UNCHANGED_REPLACE_MESSAGE
+                    else:
+                        item["message"] = _UNCHANGED_ADD_MESSAGE
+                else:
+                    changed_targets.add(target)
+                results.append(item)
 
-            for target in targets:
-                self._set_entries(target, working[target])
-                self.save_to_disk(target)
+            self._commit_batch(targets, originals, working, changed_targets)
 
         summary = f"{len(results)}/{len(parsed)} operations applied"
         final: Dict[str, Any] = {
@@ -681,6 +833,8 @@ class MemoryStore:
             "summary": summary,
             "message": summary,
         }
+        if unchanged_operations:
+            final["unchanged_operations"] = unchanged_operations
         if len(targets) == 1:
             final.update(self._success_response(targets[0], summary))
         else:
@@ -708,22 +862,27 @@ class MemoryStore:
 
     # -- Internal helpers --
 
-    def _success_response(self, target: str, message: str = None) -> Dict[str, Any]:
-        entries = self._entries_for(target)
-        current = self._char_count(target)
-        limit = self._char_limit(target)
-        pct = min(100, int((current / limit) * 100)) if limit > 0 else 0
+    def _success_response(
+        self, target: str, message: str = None, *, unchanged: bool = False,
+    ) -> Dict[str, Any]:
+        with self._state_lock:
+            entries = self._entries_for(target)
+            current = self._char_count(target)
+            limit = self._char_limit(target)
+            pct = min(100, int((current / limit) * 100)) if limit > 0 else 0
 
-        resp = {
-            "success": True,
-            "target": target,
-            "entries": entries,
-            "usage": f"{pct}% — {current:,}/{limit:,} chars",
-            "entry_count": len(entries),
-        }
-        if message:
-            resp["message"] = message
-        return resp
+            resp = {
+                "success": True,
+                "target": target,
+                "entries": entries,
+                "usage": f"{pct}% — {current:,}/{limit:,} chars",
+                "entry_count": len(entries),
+            }
+            if unchanged:
+                resp["unchanged"] = True
+            if message:
+                resp["message"] = message
+            return resp
 
     def _render_block(self, target: str, entries: List[str]) -> str:
         """Render a system prompt block with header and usage indicator."""
@@ -850,6 +1009,186 @@ class MemoryStore:
                 raise
         except (OSError, IOError) as e:
             raise RuntimeError(f"Failed to write memory file {path}: {e}")
+
+    @staticmethod
+    def _write_bytes_atomic(path: Path, payload: bytes) -> None:
+        """Write raw bytes to *path* via temp file + fsync + atomic rename."""
+        fd, tmp_path = tempfile.mkstemp(
+            dir=str(path.parent), suffix=".tmp", prefix=".mem_restore_"
+        )
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(payload)
+                f.flush()
+                os.fsync(f.fileno())
+            atomic_replace(tmp_path, path)
+        except BaseException:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
+
+
+MIRRORED_MEMORY_WRITE_ACTIONS = frozenset({"add", "replace"})
+
+
+def _memory_write_content(value: Any) -> str:
+    if value is None:
+        return ""
+    return value if isinstance(value, str) else str(value)
+
+
+def _memory_write_result_dict(function_result: Any) -> Optional[Dict[str, Any]]:
+    if isinstance(function_result, str):
+        try:
+            parsed = json.loads(function_result)
+        except (TypeError, ValueError):
+            return None
+    elif isinstance(function_result, dict):
+        parsed = function_result
+    else:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _committed_batch_write_events(
+    parsed: Dict[str, Any], operations: List[Any],
+) -> List[Dict[str, Any]]:
+    """Return committed add/replace events for a successful memory batch."""
+    unchanged_operations: set[int] = set()
+    raw_unchanged = parsed.get("unchanged_operations")
+    if isinstance(raw_unchanged, (list, tuple, set)):
+        for value in raw_unchanged:
+            if isinstance(value, int) and not isinstance(value, bool):
+                unchanged_operations.add(value)
+
+    results = parsed.get("results")
+    results_list = results if isinstance(results, list) else []
+    indexed: Dict[int, Dict[str, Any]] = {}
+    for item in results_list:
+        if not isinstance(item, dict):
+            continue
+        index = item.get("index")
+        if isinstance(index, int) and not isinstance(index, bool):
+            indexed[index] = item
+    # apply_batch result indexes are 0-based positions.  Only use them when
+    # they map cleanly onto the request; otherwise rely on positional order.
+    use_index = (
+        len(indexed) == len(operations)
+        and set(indexed) == set(range(len(operations)))
+    )
+
+    events: List[Dict[str, Any]] = []
+    for position, op in enumerate(operations):
+        if not isinstance(op, dict):
+            continue
+        item: Optional[Dict[str, Any]] = None
+        if use_index:
+            item = indexed.get(position)
+        elif position < len(results_list) and isinstance(results_list[position], dict):
+            item = results_list[position]
+        if item is not None:
+            if item.get("success") is False or item.get("unchanged") is True:
+                continue
+        if (position + 1) in unchanged_operations:
+            continue
+        action = str((item or {}).get("action") or op.get("action") or "").strip()
+        if action not in MIRRORED_MEMORY_WRITE_ACTIONS:
+            continue
+        target = (
+            str((item or {}).get("target") or op.get("target") or "memory").strip()
+            or "memory"
+        )
+        events.append({
+            "action": action,
+            "target": target,
+            "content": _memory_write_content(op.get("content")),
+        })
+    return events
+
+
+def committed_memory_write_events(
+    function_result: Any, function_args: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """Return committed add/replace writes performed by a memory tool call.
+
+    ``function_result`` is the JSON string returned by :func:`memory_tool` (a
+    parsed dict is accepted too).  Returns an empty list for non-success
+    results, staged/refused writes, unchanged adds/replaces, and non-mirrored
+    actions.
+    """
+    parsed = _memory_write_result_dict(function_result)
+    if parsed is None:
+        return []
+    if parsed.get("success") is not True:
+        return []
+    if parsed.get("staged") is True or parsed.get("refused") is True:
+        return []
+
+    args = function_args if isinstance(function_args, dict) else {}
+    operations = args.get("operations")
+    if isinstance(operations, list):
+        return _committed_batch_write_events(parsed, operations)
+
+    if parsed.get("unchanged") is True:
+        return []
+    action = str(args.get("action") or "").strip()
+    if action not in MIRRORED_MEMORY_WRITE_ACTIONS:
+        return []
+    target = str(args.get("target") or "memory").strip() or "memory"
+    return [{
+        "action": action,
+        "target": target,
+        "content": _memory_write_content(args.get("content")),
+    }]
+
+
+def notify_memory_provider_writes(
+    memory_manager: Any,
+    memory_store: Any,
+    function_result: Any,
+    function_args: Dict[str, Any],
+    *,
+    build_metadata: Callable[[], Optional[Dict[str, Any]]],
+) -> List[Dict[str, Any]]:
+    """Mirror committed built-in memory writes to an external memory provider.
+
+    Only committed add/replace operations are reported; failed/refused/staged
+    results and unchanged adds/replaces (duplicate add, same-text replace) are
+    skipped.  Every notification gets its own copy of the provenance metadata
+    plus ``scope_version`` for that operation's target
+    (``MemoryStore.committed_version``).
+    """
+    events = committed_memory_write_events(function_result, function_args)
+    notified: List[Dict[str, Any]] = []
+    for event in events:
+        try:
+            metadata = dict(build_metadata() or {})
+        except Exception:
+            logger.debug("memory write metadata build failed", exc_info=True)
+            metadata = {}
+        target = event["target"]
+        committed_version = getattr(memory_store, "committed_version", None)
+        if callable(committed_version):
+            try:
+                scope_version = committed_version(target)
+            except Exception:
+                scope_version = None
+            if scope_version:
+                metadata["scope_version"] = scope_version
+        try:
+            memory_manager.on_memory_write(
+                event["action"],
+                target,
+                event["content"],
+                metadata=metadata,
+            )
+        except Exception:
+            logger.debug("memory provider write notification failed", exc_info=True)
+            continue
+        notified.append(event)
+    return notified
 
 
 def memory_tool(
@@ -1013,7 +1352,3 @@ registry.register(
     check_fn=check_memory_requirements,
     emoji="🧠",
 )
-
-
-
-

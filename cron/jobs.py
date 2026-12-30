@@ -23,6 +23,8 @@ logger = logging.getLogger(__name__)
 
 from intellect_time import now as _intellect_now
 from utils import atomic_replace
+from cron.jobs_time import normalize_jitter_seconds
+from cron.occurrences import spread_holds, spread_slot_grace_seconds
 
 try:
     from croniter import croniter
@@ -553,6 +555,7 @@ def create_job(
     profile: Optional[str] = None,
     no_agent: bool = False,
     blueprint_id: Optional[str] = None,
+    jitter_seconds: Optional[Union[int, str]] = None,
 ) -> Dict[str, Any]:
     """
     Create a new cron job.
@@ -602,6 +605,12 @@ def create_job(
                 and deliver its stdout directly. Empty stdout = silent (no
                 delivery). Requires ``script`` to be set. Ideal for classic
                 watchdogs and periodic alerts that don't need LLM reasoning.
+        jitter_seconds: Optional whole seconds (0..3600). When set on a
+                cron-expression schedule, each slot starts at a fixed
+                deterministic 0..N seconds late so jobs sharing a schedule do
+                not all fire in the same tick. None/0 = on time (the field is
+                omitted, preserving the pre-jitter job shape). Manual runs,
+                one-shots and interval schedules are never delayed.
 
     Returns:
         The created job dict
@@ -637,6 +646,7 @@ def create_job(
     normalized_workdir = _normalize_workdir(workdir)
     normalized_profile = _normalize_profile(profile)
     normalized_no_agent = bool(no_agent)
+    normalized_jitter = normalize_jitter_seconds(jitter_seconds)
 
     # no_agent jobs are meaningless without a script — the script IS the job.
     # Surface this as a clear ValueError at create time so bad configs never
@@ -693,6 +703,8 @@ def create_job(
         "profile": normalized_profile,
         "blueprint_id": blueprint_id,
     }
+    if normalized_jitter is not None:
+        job["jitter_seconds"] = normalized_jitter
 
     jobs = load_jobs()
     jobs.append(job)
@@ -761,11 +773,20 @@ def update_job(job_id: str, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]
     # Block mutation of immutable fields. ``id`` in particular is a filesystem
     # path component under OUTPUT_DIR — letting an update change it leaks
     # path-escape values into output writes/deletes.
+    updates = dict(updates) if updates is not None else {}
     bad_fields = _IMMUTABLE_JOB_FIELDS.intersection(updates or {})
     if bad_fields:
         raise ValueError(
             f"Cron job field(s) cannot be updated: {', '.join(sorted(bad_fields))}"
         )
+
+    # Validate jitter_seconds up front. None / "" / 0 clears the field so the
+    # stored job returns to the pre-jitter shape (key absent).
+    jitter_update_provided = "jitter_seconds" in updates
+    normalized_jitter: Optional[int] = None
+    if jitter_update_provided:
+        normalized_jitter = normalize_jitter_seconds(updates.get("jitter_seconds"))
+        updates["jitter_seconds"] = normalized_jitter
 
     jobs = load_jobs()
     for i, job in enumerate(jobs):
@@ -791,6 +812,8 @@ def update_job(job_id: str, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]
                 updates["profile"] = _normalize_profile(_profile)
 
         updated = _apply_skill_fields({**job, **updates})
+        if jitter_update_provided and normalized_jitter is None:
+            updated.pop("jitter_seconds", None)
         schedule_changed = "schedule" in updates
 
         if "skills" in updates or "skill" in updates:
@@ -862,6 +885,7 @@ def trigger_job(job_id: str) -> Optional[Dict[str, Any]]:
     job = resolve_job_ref(job_id)
     if not job:
         return None
+    now = _intellect_now().isoformat()
     return update_job(
         job["id"],
         {
@@ -869,7 +893,10 @@ def trigger_job(job_id: str) -> Optional[Dict[str, Any]]:
             "state": "scheduled",
             "paused_at": None,
             "paused_reason": None,
-            "next_run_at": _intellect_now().isoformat(),
+            "next_run_at": now,
+            # Stamps this fire as manual so jitter/spread never delays it.
+            # Cleared by advance_next_run()/mark_job_run() after the fire.
+            "manual_run_at": now,
         },
     )
 
@@ -913,6 +940,7 @@ def mark_job_run(job_id: str, success: bool, error: Optional[str] = None,
             if job["id"] == job_id:
                 now = _intellect_now().isoformat()
                 job["last_run_at"] = now
+                job.pop("manual_run_at", None)
                 job["last_status"] = "ok" if success else "error"
                 job["last_error"] = error if not success else None
                 # Track delivery failures separately — cleared on successful delivery
@@ -992,6 +1020,7 @@ def advance_next_run(job_id: str) -> bool:
                 new_next = compute_next_run(job["schedule"], now)
                 if new_next and new_next != job.get("next_run_at"):
                     job["next_run_at"] = new_next
+                    job.pop("manual_run_at", None)
                     save_jobs(jobs)
                     return True
                 return False
@@ -1014,6 +1043,15 @@ def get_due_jobs(catch_up: bool = False) -> List[Dict[str, Any]]:
     still preserved: ``tick()``/``run_due()`` calls ``advance_next_run()`` for
     every returned job before executing it, moving ``next_run_at`` to the next
     future occurrence.
+
+    Opted-in cron jobs (``jitter_seconds``) are held until their deterministic
+    per-slot spread offset passes (see :mod:`cron.occurrences`), so a batch due
+    at one slot is spread across ticks instead of starting together. The
+    offset is capped below both the catch-up window and the slot's interval to
+    the next occurrence, so it is never mistaken for a missed run and never
+    swallows the following slot (every-minute schedules are not delayed).
+    Held jobs keep their nominal ``next_run_at``. Manual triggers, one-shots,
+    interval schedules and ``catch_up=True`` fires are never held.
     """
     with _jobs_file_lock:
         return _get_due_jobs_locked(catch_up=catch_up)
@@ -1076,10 +1114,39 @@ def _get_due_jobs_locked(catch_up: bool = False) -> List[Dict[str, Any]]:
             schedule = job.get("schedule", {})
             kind = schedule.get("kind")
 
+            # Opt-in deterministic slot spread: hold a jittered cron slot until
+            # its fixed offset passes, instead of starting every job due at the
+            # same slot in this tick. The offset is capped below both the
+            # catch-up window and the slot's interval to the next occurrence, so
+            # the hold can never make the slot look missed or swallow the next
+            # slot; held jobs keep their nominal next_run_at. Manual runs,
+            # one-shots, interval schedules and catch_up=True fires are never
+            # held.
+            if spread_holds(job, next_run_dt, now, catch_up=catch_up):
+                logger.debug(
+                    "Job '%s': holding %ss for deterministic spread "
+                    "(slot=%s, jitter_seconds=%s)",
+                    job.get("name", job["id"]),
+                    job.get("_spread_seconds"),
+                    next_run,
+                    job.get("jitter_seconds"),
+                )
+                continue
+
             # For recurring jobs, check if the scheduled time is stale
             # (gateway was down and missed the window). Fast-forward to
             # the next future occurrence instead of firing a stale run.
             grace = _compute_grace_seconds(schedule)
+            if kind == "cron" and job.get("jitter_seconds") and not catch_up:
+                # The spread bound was derived from this slot's deterministic
+                # interval (see cron.occurrences), not from sampling the
+                # schedule at "now". Use the matching slot-based grace here so
+                # an irregular schedule (e.g. a 10:50 slot followed by ~22h)
+                # does not fast-forward a slot that is merely waiting out its
+                # spread offset.
+                slot_grace = spread_slot_grace_seconds(schedule, next_run)
+                if slot_grace > grace:
+                    grace = slot_grace
             if not catch_up and kind in {"cron", "interval"} and (now - next_run_dt).total_seconds() > grace:
                 # Job is past its catch-up grace window — this is a stale missed run.
                 # Grace scales with schedule period: daily=2h, hourly=30m, 10min=5m.

@@ -8,7 +8,7 @@ import logging
 import os
 import threading
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from gateway.helpers import _log_non_critical
 from gateway.skill_session_helpers import (
@@ -18,6 +18,11 @@ from gateway.skill_session_helpers import (
 logger = logging.getLogger(__name__)
 
 from gateway.helpers import _get_pending_sentinel
+
+# Bounded grace period for background workers to unwind after a drain-timeout
+# cancellation/interrupt.  Sync threads cannot be force-killed; lingering
+# handles stay tracked/visible after this window (review P2-6).
+_BACKGROUND_CANCEL_WAIT_SECONDS = 2.0
 
 # Lazy accessors — avoid circular import with gateway.run at module level
 # while preserving test monkeypatch-ability (no caching, reads live value).
@@ -283,20 +288,44 @@ class GatewayAgentRunner:
             return False
 
     async def _drain_active_agents(self, timeout: float) -> tuple[Dict[str, Any], bool]:
+        """Wait for in-flight agent turns AND background work to finish.
+
+        ``/background`` and ``/review`` tasks are not entries in
+        ``_running_agents``; they live in ``_background_work_tasks``. Graceful
+        shutdown/restart drains both until ``timeout``; only on timeout does
+        the caller interrupt agents and cancel/reap lingering background work.
+        """
+        def _background_active() -> bool:
+            checker = getattr(self, "_has_active_background_work", None)
+            if callable(checker):
+                try:
+                    return bool(checker())
+                except Exception:
+                    pass
+            return bool(self._active_background_work_tasks())
+
         snapshot = self._snapshot_running_agents()
         last_active_count = self._running_agent_count()
+        last_background_count = self._background_work_count()
         last_status_at = 0.0
 
         def _maybe_update_status(force: bool = False) -> None:
-            nonlocal last_active_count, last_status_at
+            nonlocal last_active_count, last_background_count, last_status_at
             now = asyncio.get_running_loop().time()
             active_count = self._running_agent_count()
-            if force or active_count != last_active_count or (now - last_status_at) >= 1.0:
+            background_count = self._background_work_count()
+            if (
+                force
+                or active_count != last_active_count
+                or background_count != last_background_count
+                or (now - last_status_at) >= 1.0
+            ):
                 self._update_runtime_status("draining")
                 last_active_count = active_count
+                last_background_count = background_count
                 last_status_at = now
 
-        if not self._running_agents:
+        if not self._running_agents and not _background_active():
             _maybe_update_status(force=True)
             return snapshot, False
 
@@ -305,12 +334,198 @@ class GatewayAgentRunner:
             return snapshot, True
 
         deadline = asyncio.get_running_loop().time() + timeout
-        while self._running_agents and asyncio.get_running_loop().time() < deadline:
+        while (
+            self._running_agents or _background_active()
+        ) and asyncio.get_running_loop().time() < deadline:
             _maybe_update_status()
             await asyncio.sleep(0.1)
-        timed_out = bool(self._running_agents)
+        timed_out = bool(self._running_agents or _background_active())
         _maybe_update_status(force=True)
         return snapshot, timed_out
+
+    async def _cancel_background_work_tasks(
+        self, reason: str = "gateway shutdown"
+    ) -> int:
+        """Cancel lingering /background + /review work after drain timeout.
+
+        Cancelling the asyncio task only stops the result-delivery wrapper;
+        the sync ``AIAgent.run_conversation`` lives in an executor thread and
+        cannot be force-killed.  We therefore:
+
+        * set the handle's cancel event and call ``agent.interrupt(reason)``
+          so the running agent/tool loop unwinds promptly;
+        * best-effort notify the originating chat that the task was cancelled
+          because the drain timed out;
+        * wait a bounded time for both the asyncio wrappers and the worker
+          threads to exit, keeping the handle visible/tracked until the thread
+          actually finishes (``_active_background_work_handles``).
+        """
+        handles_map = getattr(self, "_background_work_handles", None)
+        handles: List[dict] = []
+        if isinstance(handles_map, dict):
+            with self._get_background_work_lock():
+                handles = [
+                    handle
+                    for handle in list(handles_map.values())
+                    if self._background_work_handle_active(handle)
+                ]
+        tasks = self._active_background_work_tasks()
+        if not handles and not tasks:
+            return 0
+        count = max(len(handles), len(tasks))
+        logger.warning(
+            "Cancelling %d background work task(s) after drain timeout (%s)",
+            count,
+            reason,
+        )
+
+        # 1) Signal cooperative cancellation to the sync workers.  Interrupt
+        #    the bound agent (works even mid-tool / mid-LLM call) and notify
+        #    the chat once per handle.
+        notify_handles: list[dict] = []
+        for handle in handles:
+            with self._get_background_work_lock():
+                handle["cancelled"] = True
+                handle["cancel_reason"] = reason
+                cancel_event = handle["cancel_event"]
+                cancel_event.set()
+                agent = handle.get("agent")
+                notify = (
+                    not bool(handle.get("cancelled_notified"))
+                    and handle.get("source") is not None
+                    and handle.get("adapter") is not None
+                )
+                if notify:
+                    handle["cancelled_notified"] = True
+            if agent is not None:
+                try:
+                    agent.interrupt(reason)
+                    logger.info(
+                        "Interrupted background worker %s after drain timeout",
+                        handle.get("task_id"),
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to interrupt background worker %s: %s",
+                        handle.get("task_id"),
+                        exc,
+                    )
+            if notify:
+                notify_handles.append(handle)
+
+        # 2) Cancel the asyncio wrappers (stops completion delivery and lets
+        #    the coroutine unwind).
+        for task in tasks:
+            try:
+                task.cancel()
+            except Exception:
+                pass
+
+        # 3) Best-effort cancellation notices, bounded so a slow/hung adapter
+        #    can never delay the shutdown drain beyond the wait budget.
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _BACKGROUND_CANCEL_WAIT_SECONDS
+        if notify_handles:
+            remaining = max(0.05, deadline - loop.time())
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(
+                        *(
+                            self._notify_background_work_cancelled(handle, reason)
+                            for handle in notify_handles
+                        )
+                    ),
+                    timeout=min(1.0, remaining),
+                )
+            except Exception as exc:
+                logger.debug(
+                    "background cancellation notification incomplete: %s", exc
+                )
+
+        # 4) Bounded wait: asyncio wrappers first, then worker threads.  The
+        #    worker threads cannot be killed; after the deadline they stay
+        #    tracked for visibility until they exit on their own.
+        awaitables = [task for task in tasks if isinstance(task, asyncio.Future)]
+        if awaitables:
+            try:
+                _done, pending_tasks = await asyncio.wait(
+                    awaitables, timeout=max(0.0, deadline - loop.time())
+                )
+            except Exception:
+                pending_tasks = set(awaitables)
+            if pending_tasks:
+                logger.warning(
+                    "%d background work task(s) did not stop within their "
+                    "cancel window",
+                    len(pending_tasks),
+                )
+
+        lingering = [
+            handle
+            for handle in handles
+            if handle.get("submitted") and not handle.get("thread_finished", True)
+        ]
+        while lingering and loop.time() < deadline:
+            await asyncio.sleep(0.05)
+            lingering = [
+                handle
+                for handle in lingering
+                if handle.get("submitted")
+                and not handle.get("thread_finished", True)
+            ]
+        if lingering:
+            logger.warning(
+                "%d background worker thread(s) still running after "
+                "interrupt/timeout; sync threads cannot be force-killed — "
+                "keeping them tracked until they exit",
+                len(lingering),
+            )
+
+        # 5) Prune finished wrappers from the legacy map; handles whose worker
+        #    thread is still alive remain visible in _background_work_handles.
+        tasks_map = getattr(self, "_background_work_tasks", None)
+        if isinstance(tasks_map, dict):
+            for task_id, task in list(tasks_map.items()):
+                try:
+                    if task.done():
+                        tasks_map.pop(task_id, None)
+                except Exception:
+                    pass
+        for handle in handles:
+            self._maybe_finalize_background_handle(handle.get("task_id"), handle)
+        return count
+
+    async def _notify_background_work_cancelled(
+        self, handle: dict, reason: str
+    ) -> None:
+        """Best-effort chat notice that a background task was cancelled."""
+        adapter = handle.get("adapter")
+        source = handle.get("source")
+        if adapter is None or source is None:
+            return
+        try:
+            task_id = handle.get("task_id") or "background"
+            kind = handle.get("kind") or "background"
+            label = (
+                f"Code review {task_id}"
+                if kind == "review"
+                else f"Background task {task_id}"
+            )
+            message = (
+                f"⏹ {label} cancelled after drain timeout ({reason})."
+            )
+            metadata = None
+            try:
+                metadata = self._thread_metadata_for_source(source, None)
+            except Exception:
+                metadata = None
+            await adapter.send(source.chat_id, message, metadata=metadata)
+        except Exception as exc:
+            logger.debug(
+                "background cancel notification failed for %s: %s",
+                handle.get("task_id"),
+                exc,
+            )
 
     def _interrupt_running_agents(self, reason: str) -> None:
         for session_key, agent in list(self._running_agents.items()):
@@ -418,6 +633,34 @@ class GatewayAgentRunner:
             return
 
         _thread_metadata = self._thread_metadata_for_source(source, event_message_id)
+        handle = None
+        prepare_handle = getattr(self, "_prepare_background_work_handle", None)
+        if callable(prepare_handle):
+            try:
+                handle = prepare_handle(
+                    task_id, kind="background", source=source, adapter=adapter
+                )
+            except Exception:
+                handle = None
+        if handle is not None and handle.get("cancelled"):
+            # Cancelled before the coroutine started executing (e.g. shutdown
+            # raced task creation): notify once now and skip the worker.
+            try:
+                if not handle.get("cancelled_notified"):
+                    handle["cancelled_notified"] = True
+                    await self._notify_background_work_cancelled(
+                        handle, handle.get("cancel_reason") or "drain timeout"
+                    )
+            finally:
+                finalize = getattr(
+                    self, "_maybe_finalize_background_handle", None
+                )
+                if callable(finalize):
+                    try:
+                        finalize(task_id, handle)
+                    except Exception:
+                        pass
+            return
 
         try:
             user_config = _load_gateway_config()
@@ -465,44 +708,130 @@ class GatewayAgentRunner:
                         logger.warning("Background task vision enrichment failed: %s", e)
 
             def run_sync():
-                agent = AIAgent(
-                    model=turn_route["model"],
-                    **turn_route["runtime"],
-                    max_iterations=max_iterations,
-                    quiet_mode=True,
-                    verbose_logging=False,
-                    enabled_toolsets=enabled_toolsets,
-                    disabled_toolsets=disabled_toolsets,
-                    reasoning_config=reasoning_config,
-                    service_tier=self._service_tier,
-                    request_overrides=turn_route.get("request_overrides"),
-                    providers_allowed=pr.get("only"),
-                    providers_ignored=pr.get("ignore"),
-                    providers_order=pr.get("order"),
-                    provider_sort=pr.get("sort"),
-                    provider_require_parameters=pr.get("require_parameters", False),
-                    provider_data_collection=pr.get("data_collection"),
-                    session_id=task_id,
-                    platform=platform_key,
-                    user_id=source.user_id,
-                    user_id_alt=source.user_id_alt,
-                    user_name=source.user_name,
-                    chat_id=source.chat_id,
-                    chat_name=source.chat_name,
-                    chat_type=source.chat_type,
-                    thread_id=source.thread_id,
-                    session_db=self._session_db,
-                    fallback_model=self._fallback_model,
-                )
+                cancel_event = None
+                cancelled_before_start = False
+                cancel_reason = None
+                if handle is not None:
+                    marker = getattr(self, "_mark_background_thread_started", None)
+                    if callable(marker):
+                        try:
+                            cancel_event, cancelled_before_start, cancel_reason = (
+                                marker(handle)
+                            )
+                        except Exception:
+                            cancel_event = None
+                if cancelled_before_start:
+                    finish = getattr(self, "_finish_background_worker", None)
+                    if callable(finish):
+                        finish(task_id, handle)
+                    return {
+                        "final_response": "",
+                        "messages": [],
+                        "interrupted": True,
+                        "_background_cancelled": True,
+                    }
+                agent = None
                 try:
+                    agent = AIAgent(
+                        model=turn_route["model"],
+                        **turn_route["runtime"],
+                        max_iterations=max_iterations,
+                        quiet_mode=True,
+                        verbose_logging=False,
+                        enabled_toolsets=enabled_toolsets,
+                        disabled_toolsets=disabled_toolsets,
+                        reasoning_config=reasoning_config,
+                        service_tier=self._service_tier,
+                        request_overrides=turn_route.get("request_overrides"),
+                        providers_allowed=pr.get("only"),
+                        providers_ignored=pr.get("ignore"),
+                        providers_order=pr.get("order"),
+                        provider_sort=pr.get("sort"),
+                        provider_require_parameters=pr.get("require_parameters", False),
+                        provider_data_collection=pr.get("data_collection"),
+                        session_id=task_id,
+                        platform=platform_key,
+                        user_id=source.user_id,
+                        user_id_alt=source.user_id_alt,
+                        user_name=source.user_name,
+                        chat_id=source.chat_id,
+                        chat_name=source.chat_name,
+                        chat_type=source.chat_type,
+                        thread_id=source.thread_id,
+                        session_db=self._session_db,
+                        fallback_model=self._fallback_model,
+                    )
+                    if handle is not None:
+                        binder = getattr(self, "_bind_background_agent", None)
+                        if callable(binder):
+                            try:
+                                binder(handle, agent)
+                            except Exception:
+                                pass
+                        # Cancellation may have raced agent construction.
+                        try:
+                            cancelled_now = bool(handle.get("cancelled")) or (
+                                cancel_event is not None and cancel_event.is_set()
+                            )
+                        except Exception:
+                            cancelled_now = False
+                        if cancelled_now:
+                            reason_txt = (
+                                handle.get("cancel_reason")
+                                or cancel_reason
+                                or "drain timeout"
+                            )
+                            try:
+                                agent.interrupt(reason_txt)
+                            except Exception:
+                                pass
+                            return {
+                                "final_response": "",
+                                "messages": [],
+                                "interrupted": True,
+                                "_background_cancelled": True,
+                            }
                     return agent.run_conversation(
                         user_message=enriched_prompt,
                         task_id=task_id,
                     )
                 finally:
-                    self._cleanup_agent_resources(agent)
+                    if agent is not None:
+                        self._cleanup_agent_resources(agent)
+                    finish = getattr(self, "_finish_background_worker", None)
+                    if handle is not None and callable(finish):
+                        try:
+                            finish(task_id, handle)
+                        except Exception:
+                            _log_non_critical()
 
-            result = await self._run_in_executor_with_context(run_sync)
+            if handle is not None:
+                begin = getattr(self, "_begin_background_worker", None)
+                if callable(begin):
+                    try:
+                        begin(task_id, handle)
+                    except Exception:
+                        pass
+            try:
+                result = await self._run_in_executor_with_context(run_sync)
+            finally:
+                if handle is not None:
+                    release = getattr(
+                        self, "_release_background_handle_if_unstarted", None
+                    )
+                    if callable(release):
+                        try:
+                            release(task_id, handle)
+                        except Exception:
+                            pass
+
+            if handle is not None and handle.get("cancelled"):
+                logger.info(
+                    "Background task %s was cancelled after drain timeout; "
+                    "discarding late result",
+                    task_id,
+                )
+                return
 
             response = result.get("final_response", "") if result else ""
             if not response and result and result.get("error"):
@@ -570,6 +899,14 @@ class GatewayAgentRunner:
                 )
             except Exception:
                 _log_non_critical()
+        finally:
+            if handle is not None:
+                finalize = getattr(self, "_maybe_finalize_background_handle", None)
+                if callable(finalize):
+                    try:
+                        finalize(task_id, handle)
+                    except Exception:
+                        pass
 
     async def _run_review_task(
         self,
@@ -587,6 +924,32 @@ class GatewayAgentRunner:
             return
 
         _thread_metadata = self._thread_metadata_for_source(source, event_message_id)
+        handle = None
+        prepare_handle = getattr(self, "_prepare_background_work_handle", None)
+        if callable(prepare_handle):
+            try:
+                handle = prepare_handle(
+                    task_id, kind="review", source=source, adapter=adapter
+                )
+            except Exception:
+                handle = None
+        if handle is not None and handle.get("cancelled"):
+            try:
+                if not handle.get("cancelled_notified"):
+                    handle["cancelled_notified"] = True
+                    await self._notify_background_work_cancelled(
+                        handle, handle.get("cancel_reason") or "drain timeout"
+                    )
+            finally:
+                finalize = getattr(
+                    self, "_maybe_finalize_background_handle", None
+                )
+                if callable(finalize):
+                    try:
+                        finalize(task_id, handle)
+                    except Exception:
+                        pass
+            return
 
         try:
             user_config = _load_gateway_config()
@@ -621,43 +984,118 @@ class GatewayAgentRunner:
             from agent.code_review import run_code_review
 
             def run_sync():
-                agent = AIAgent(
-                    model=turn_route["model"],
-                    **turn_route["runtime"],
-                    max_iterations=max_iterations,
-                    quiet_mode=True,
-                    verbose_logging=False,
-                    enabled_toolsets=enabled_toolsets,
-                    disabled_toolsets=disabled_toolsets,
-                    reasoning_config=reasoning_config,
-                    service_tier=self._service_tier,
-                    request_overrides=turn_route.get("request_overrides"),
-                    providers_allowed=pr.get("only"),
-                    providers_ignored=pr.get("ignore"),
-                    providers_order=pr.get("order"),
-                    provider_sort=pr.get("sort"),
-                    provider_require_parameters=pr.get("require_parameters", False),
-                    provider_data_collection=pr.get("data_collection"),
-                    session_id=task_id,
-                    platform=platform_key,
-                    user_id=source.user_id,
-                    user_id_alt=source.user_id_alt,
-                    user_name=source.user_name,
-                    chat_id=source.chat_id,
-                    chat_name=source.chat_name,
-                    chat_type=source.chat_type,
-                    thread_id=source.thread_id,
-                    session_db=self._session_db,
-                    fallback_model=self._fallback_model,
-                    skip_memory=True,
-                    publish_session_context=False,
-                )
+                cancel_event = None
+                cancelled_before_start = False
+                cancel_reason = None
+                if handle is not None:
+                    marker = getattr(self, "_mark_background_thread_started", None)
+                    if callable(marker):
+                        try:
+                            cancel_event, cancelled_before_start, cancel_reason = (
+                                marker(handle)
+                            )
+                        except Exception:
+                            cancel_event = None
+                if cancelled_before_start:
+                    finish = getattr(self, "_finish_background_worker", None)
+                    if callable(finish):
+                        finish(task_id, handle)
+                    return None
+                agent = None
                 try:
+                    agent = AIAgent(
+                        model=turn_route["model"],
+                        **turn_route["runtime"],
+                        max_iterations=max_iterations,
+                        quiet_mode=True,
+                        verbose_logging=False,
+                        enabled_toolsets=enabled_toolsets,
+                        disabled_toolsets=disabled_toolsets,
+                        reasoning_config=reasoning_config,
+                        service_tier=self._service_tier,
+                        request_overrides=turn_route.get("request_overrides"),
+                        providers_allowed=pr.get("only"),
+                        providers_ignored=pr.get("ignore"),
+                        providers_order=pr.get("order"),
+                        provider_sort=pr.get("sort"),
+                        provider_require_parameters=pr.get("require_parameters", False),
+                        provider_data_collection=pr.get("data_collection"),
+                        session_id=task_id,
+                        platform=platform_key,
+                        user_id=source.user_id,
+                        user_id_alt=source.user_id_alt,
+                        user_name=source.user_name,
+                        chat_id=source.chat_id,
+                        chat_name=source.chat_name,
+                        chat_type=source.chat_type,
+                        thread_id=source.thread_id,
+                        session_db=self._session_db,
+                        fallback_model=self._fallback_model,
+                        skip_memory=True,
+                        publish_session_context=False,
+                    )
+                    if handle is not None:
+                        binder = getattr(self, "_bind_background_agent", None)
+                        if callable(binder):
+                            try:
+                                binder(handle, agent)
+                            except Exception:
+                                pass
+                        try:
+                            cancelled_now = bool(handle.get("cancelled")) or (
+                                cancel_event is not None and cancel_event.is_set()
+                            )
+                        except Exception:
+                            cancelled_now = False
+                        if cancelled_now:
+                            reason_txt = (
+                                handle.get("cancel_reason")
+                                or cancel_reason
+                                or "drain timeout"
+                            )
+                            try:
+                                agent.interrupt(reason_txt)
+                            except Exception:
+                                pass
+                            return None
                     return run_code_review(agent, topic=topic)
                 finally:
-                    self._cleanup_agent_resources(agent)
+                    if agent is not None:
+                        self._cleanup_agent_resources(agent)
+                    finish = getattr(self, "_finish_background_worker", None)
+                    if handle is not None and callable(finish):
+                        try:
+                            finish(task_id, handle)
+                        except Exception:
+                            _log_non_critical()
 
-            response = await self._run_in_executor_with_context(run_sync)
+            if handle is not None:
+                begin = getattr(self, "_begin_background_worker", None)
+                if callable(begin):
+                    try:
+                        begin(task_id, handle)
+                    except Exception:
+                        pass
+            try:
+                response = await self._run_in_executor_with_context(run_sync)
+            finally:
+                if handle is not None:
+                    release = getattr(
+                        self, "_release_background_handle_if_unstarted", None
+                    )
+                    if callable(release):
+                        try:
+                            release(task_id, handle)
+                        except Exception:
+                            pass
+
+            if handle is not None and handle.get("cancelled"):
+                logger.info(
+                    "Code review %s was cancelled after drain timeout; "
+                    "discarding late result",
+                    task_id,
+                )
+                return
 
             if response:
                 focus = topic[:60] + ("..." if len(topic) > 60 else "")
@@ -684,6 +1122,14 @@ class GatewayAgentRunner:
                 )
             except Exception:
                 _log_non_critical()
+        finally:
+            if handle is not None:
+                finalize = getattr(self, "_maybe_finalize_background_handle", None)
+                if callable(finalize):
+                    try:
+                        finalize(task_id, handle)
+                    except Exception:
+                        pass
 
     def _build_process_event_source(self, evt: dict):
         """Resolve the canonical source for a synthetic background-process event.
@@ -3059,6 +3505,20 @@ class GatewayAgentRunner:
                 and agent_history[-1].get("role") == "tool"
                 and _interruption_is_fresh
             )
+            _unresolved_tool_note = ""
+            if _is_resume_pending and _resume_entry is not None:
+                try:
+                    from agent.tool_attempts import build_resume_tool_attempt_note
+
+                    _unresolved_tool_note = build_resume_tool_attempt_note(
+                        getattr(self, "_session_db", None),
+                        getattr(_resume_entry, "session_id", None),
+                    )
+                except Exception:
+                    logger.debug(
+                        "unresolved tool attempt resume note failed",
+                        exc_info=True,
+                    )
 
             if _is_resume_pending:
                 _reason = getattr(_resume_entry, "resume_reason", None) or "restart_timeout"
@@ -3069,11 +3529,17 @@ class GatewayAgentRunner:
                     if _reason == "shutdown_timeout"
                     else "a gateway interruption"
                 )
+                _accomplished_tail = (
+                    f"summarize what was accomplished. {_unresolved_tool_note} "
+                    "Then address the user's new "
+                    if _unresolved_tool_note
+                    else "summarize what was accomplished, then address the user's new "
+                )
                 message = (
                     f"[System note: Your previous turn in this session was interrupted "
                     f"by {_reason_phrase}. The conversation history below is intact. "
                     f"If it contains unfinished tool result(s), process them first and "
-                    f"summarize what was accomplished, then address the user's new "
+                    f"{_accomplished_tail}"
                     f"message below.]\n\n"
                     + message
                 )
@@ -3821,12 +4287,47 @@ class GatewayAgentRunner:
                             pending = None
                     except Exception:
                         _log_non_critical()
-            if self._draining and (pending_event or pending):
-                logger.info(
-                    "Discarding pending follow-up for session %s during gateway %s",
-                    session_key or "?",
-                    self._status_action_label(),
-                )
+            # P1-3: queued / interrupt / steer follow-ups must NOT start a new
+            # turn during an external drain (or normal shutdown drain).  This
+            # check is the single choke point for every pending continuation
+            # path; it runs after leftover /steer extraction and before the
+            # recursive _run_agent call below.
+            _external_drain_blocked = bool(
+                getattr(self, "_external_drain_active", False)
+            )
+            if (self._draining or _external_drain_blocked) and (
+                pending_event or pending
+            ):
+                if _external_drain_blocked:
+                    logger.info(
+                        "Discarding pending follow-up for session %s — "
+                        "external drain active",
+                        session_key or "?",
+                    )
+                    # External drain is a quiet window: drop any remaining
+                    # /queue overflow for this session too, so releasing the
+                    # drain later doesn't unexpectedly replay stale prompts.
+                    if adapter is not None and session_key:
+                        try:
+                            pending_slot = getattr(
+                                adapter, "_pending_messages", None
+                            )
+                            if isinstance(pending_slot, dict):
+                                pending_slot.pop(session_key, None)
+                        except Exception:
+                            _log_non_critical()
+                    try:
+                        queued_events = getattr(self, "_queued_events", None)
+                        if isinstance(queued_events, dict):
+                            queued_events.pop(session_key, None)
+                    except Exception:
+                        _log_non_critical()
+                else:
+                    logger.info(
+                        "Discarding pending follow-up for session %s during gateway %s",
+                        session_key or "?",
+                        self._status_action_label(),
+                    )
                 pending_event = None
                 pending = None
 
@@ -4138,4 +4639,3 @@ class GatewayAgentRunner:
                 logger.debug("Post-delivery cleanup registration failed: %s", _rpe)
 
         return response
-

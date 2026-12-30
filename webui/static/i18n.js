@@ -1861,8 +1861,12 @@ const LOCALES = {
   memory_provider_secret_change: 'Change',
   memory_provider_secret_hide: 'Hide',
   memory_provider_restart_hint: 'Provider changes require an agent restart to take effect.',
- },
- zh: {
+  session_load_more: 'Load more',
+  session_load_more_loading: 'Loading…',
+  session_load_more_failed: 'Failed to load more conversations: {0}',
+  session_load_older_failed: 'Failed to load older messages: {0}',
+},
+zh: {
   offline_title: '连接已断开',
   offline_browser_detail: '浏览器报告此设备当前离线。',
   offline_network_detail: '此浏览器当前无法连接到 Intellect。',
@@ -3691,7 +3695,11 @@ path_copied: '\u6587\u4ef6\u8def\u5f84\u5df2\u590d\u5236\u5230\u526a\u8d34\u677f
   memory_provider_secret_change: '更改',
   memory_provider_secret_hide: '隐藏',
   memory_provider_restart_hint: '提供者变更需要重启代理才能生效。',
- },
+  session_load_more: '加载更多',
+  session_load_more_loading: '加载中…',
+  session_load_more_failed: '加载更多会话失败：{0}',
+  session_load_older_failed: '加载更早消息失败：{0}',
+},
 
  // Traditional Chinese (zh-Hant)
  'zh-Hant': {
@@ -5248,7 +5256,11 @@ path_copied: '\u6a94\u6848\u8def\u5f91\u5df2\u8907\u88fd\u5230\u526a\u8cbc\u7c3f
   memory_provider_secret_change: '更改',
   memory_provider_secret_hide: '隱藏',
   memory_provider_restart_hint: '提供者變更需要重啟代理才能生效。',
- },
+  session_load_more: '載入更多',
+  session_load_more_loading: '載入中…',
+  session_load_more_failed: '載入更多會話失敗：{0}',
+  session_load_older_failed: '載入較早訊息失敗：{0}',
+},
 
 
  it: {
@@ -6708,7 +6720,11 @@ path_copied: 'Percorso file copiato negli appunti',
   checkpoint_diff_title: 'Modifiche nel checkpoint',
   checkpoint_diff_no_changes: 'Nessuna differenza trovata tra questo checkpoint e il workspace attuale.',
   checkpoint_diff_files_changed: (n) => `${n} file modificat${n === 1 ? 'o' : 'i'}`,
- },
+  session_load_more: 'Carica altro',
+  session_load_more_loading: 'Caricamento…',
+  session_load_more_failed: 'Impossibile caricare altre conversazioni: {0}',
+  session_load_older_failed: 'Impossibile caricare messaggi precedenti: {0}',
+},
 
  ja: {
   offline_title: '接続が切断されました',
@@ -8173,7 +8189,11 @@ path_copied: 'ファイルパスをクリップボードにコピーしました
   checkpoint_diff_title: 'チェックポイントの変更内容',
   checkpoint_diff_no_changes: 'このチェックポイントと現在のワークスペースの間に差分はありません。',
   checkpoint_diff_files_changed: (n) => `${n} 件のファイルが変更されました`,
- },
+  session_load_more: 'さらに読み込む',
+  session_load_more_loading: '読み込み中…',
+  session_load_more_failed: '追加の会話を読み込めませんでした: {0}',
+  session_load_older_failed: '以前のメッセージを読み込めませんでした: {0}',
+},
 
  ru: {
   offline_title: 'Соединение потеряно',
@@ -9574,8 +9594,12 @@ path_copied: 'Путь к файлу скопирован в буфер обме
   insights_total: '總計',
   settings_desc_api_redact: '在日誌中遮蔽 API 金鑰與權杖',
   settings_label_api_redact: 'API 金鑰編輯',
-  subagent_children: '子代理'
- },
+  subagent_children: '子代理',
+  session_load_more: 'Загрузить ещё',
+  session_load_more_loading: 'Загрузка…',
+  session_load_more_failed: 'Не удалось загрузить дополнительные беседы: {0}',
+  session_load_older_failed: 'Не удалось загрузить более ранние сообщения: {0}',
+},
 
  es: {
   offline_title: 'Conexión perdida',
@@ -10971,8 +10995,12 @@ path_copied: 'Ruta del archivo copiada al portapapeles',
   voice_dictate_active: 'Stop dictation',
   voice_mode_toggle: 'Voice mode',
   voice_mode_toggle_active: 'Exit voice mode',
-  subagent_children: '子代理'
- },
+  subagent_children: '子代理',
+  session_load_more: 'Cargar más',
+  session_load_more_loading: 'Cargando…',
+  session_load_more_failed: 'No se pudieron cargar más conversaciones: {0}',
+  session_load_older_failed: 'No se pudieron cargar mensajes anteriores: {0}',
+},
 
  de: {
   offline_title: 'Verbindung verloren',
@@ -12372,8 +12400,12 @@ path_copied: 'Dateipfad in die Zwischenablage kopiert',
   voice_dictate_active: 'Stop dictation',
   voice_mode_toggle: 'Voice mode',
   voice_mode_toggle_active: 'Exit voice mode',
-  subagent_children: '子代理'
- },
+  subagent_children: '子代理',
+  session_load_more: 'Mehr laden',
+  session_load_more_loading: 'Wird geladen…',
+  session_load_more_failed: 'Weitere Unterhaltungen konnten nicht geladen werden: {0}',
+  session_load_older_failed: 'Ältere Nachrichten konnten nicht geladen werden: {0}',
+},
 
  pt: {
   offline_title: 'Conexão perdida',
@@ -13636,8 +13668,12 @@ path_copied: 'Caminho do arquivo copiado para a área de transferência',
   sign_out_failed: 'Falha ao sair: ',
   auth_disabled: 'Autenticação desativada — proteção por senha removida',
   disable_auth_confirm_title: 'Desativar proteção por senha',
- },
- ko: {
+  session_load_more: 'Carregar mais',
+  session_load_more_loading: 'Carregando…',
+  session_load_more_failed: 'Não foi possível carregar mais conversas: {0}',
+  session_load_older_failed: 'Não foi possível carregar mensagens mais antigas: {0}',
+},
+ko: {
   offline_title: '연결이 끊겼습니다',
   offline_browser_detail: '브라우저가 이 장치가 오프라인이라고 보고합니다.',
   offline_network_detail: '현재 이 브라우저에서 Intellect에 연결할 수 없습니다.',
@@ -15084,8 +15120,12 @@ path_copied: '파일 경로가 클립보드에 복사되었습니다',
   voice_dictate_active: 'Stop dictation',
   voice_mode_toggle: 'Voice mode',
   voice_mode_toggle_active: 'Exit voice mode',
-  subagent_children: '子代理'
- },
+  subagent_children: '子代理',
+  session_load_more: '더 불러오기',
+  session_load_more_loading: '불러오는 중…',
+  session_load_more_failed: '대화를 더 불러오지 못했습니다: {0}',
+  session_load_older_failed: '이전 메시지를 불러오지 못했습니다: {0}',
+},
 
  fr: {
   offline_title: 'Connexion perdue',
@@ -16456,7 +16496,11 @@ path_copied: '파일 경로가 클립보드에 복사되었습니다',
   usage_total: 'Total de tokens',
   usage_unknown: 'inconnu',
   workspace_auto_create_folder: 'Créer le dossier s\'il n\'existe pas',
- },
+  session_load_more: 'Charger plus',
+  session_load_more_loading: 'Chargement…',
+  session_load_more_failed: 'Impossible de charger plus de conversations : {0}',
+  session_load_older_failed: 'Impossible de charger les messages plus anciens : {0}',
+},
 
  tr: {
 
@@ -17920,8 +17964,11 @@ path_copied: '파일 경로가 클립보드에 복사되었습니다',
   subagent_children: 'Alt agent oturumları',
  
  
- 
- }
+  session_load_more: 'Daha fazla yükle',
+  session_load_more_loading: 'Yükleniyor…',
+  session_load_more_failed: 'Daha fazla konuşma yüklenemedi: {0}',
+  session_load_older_failed: 'Daha eski mesajlar yüklenemedi: {0}',
+}
 };
 
 // Active locale — defaults to English; overridden by loadLocale() at boot.

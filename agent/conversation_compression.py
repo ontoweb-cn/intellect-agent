@@ -28,6 +28,7 @@ these paths see no behavioural change.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import tempfile
@@ -36,9 +37,223 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional, Tuple
 
+from agent.context_engine import (
+    _redacted_reason,
+    build_compaction_outcome,
+    engine_overrides_hook,
+    notify_compaction_outcome,
+)
 from agent.model_metadata import estimate_request_tokens_rough
 
 logger = logging.getLogger(__name__)
+
+
+def _format_feasibility_error(exc: BaseException) -> str:
+    """Return a redacted, length-bounded description of a feasibility error.
+
+    Exception messages can embed provider URLs/keys, so their raw text is
+    never stored or reported. ``_redacted_reason`` both masks secrets and
+    bounds the result to the shared reason limit.
+    """
+    try:
+        raw = f"{type(exc).__name__}: {exc}"
+    except Exception:
+        raw = type(exc).__name__
+    try:
+        redacted = _redacted_reason(raw)
+    except Exception:
+        redacted = None
+    return redacted or type(exc).__name__
+
+
+def _record_compression_feasibility_error(
+    agent: Any, exc: BaseException
+) -> str:
+    """Store the redacted non-fatal feasibility error on the agent."""
+    error_text = _format_feasibility_error(exc)
+    try:
+        agent._compression_feasibility_error = error_text
+    except Exception:
+        logger.debug("could not record compression feasibility error")
+    return error_text
+
+
+def _resolve_compaction_summary(engine: Any) -> str:
+    """Resolve the handoff summary for a CompactionOutcome.
+
+    Prefers the public ``ContextEngine.get_last_compaction_summary()``
+    contract. Falls back to the legacy ``_last_summary_text`` attribute when
+    the method is missing, raises, or returns a non-string; finally ``""``.
+    Attribute lookup itself is guarded too: third-party engines may expose
+    the method or legacy attribute through properties / ``__getattr__`` that
+    raise, and such failures are treated as a missing value rather than
+    propagated out of outcome bookkeeping.
+    """
+    getter = None
+    try:
+        getter = getattr(engine, "get_last_compaction_summary", None)
+    except Exception:
+        logger.debug(
+            "context engine get_last_compaction_summary lookup failed",
+            exc_info=True,
+        )
+    if callable(getter):
+        try:
+            value = getter()
+        except Exception:
+            logger.debug(
+                "context engine get_last_compaction_summary failed", exc_info=True
+            )
+        else:
+            if isinstance(value, str):
+                return value
+    try:
+        legacy = getattr(engine, "_last_summary_text", "")
+    except Exception:
+        legacy = ""
+    return legacy if isinstance(legacy, str) else ""
+
+
+def _safe_engine_attr(agent: Any, name: str, default: Any = None) -> Any:
+    """Read an active context-engine attribute without propagating errors.
+
+    Third-party engines may expose properties or ``__getattr__`` hooks that
+    raise. Abort/failure detection, summary fallback metadata and warning
+    dedup are bookkeeping around compression: a broken engine attribute must
+    not turn an otherwise successful compaction into an exception, mask a
+    compression failure, or leave the compression lock held.
+    """
+    try:
+        engine = getattr(agent, "context_compressor", None)
+    except Exception:
+        logger.debug("context engine lookup failed", exc_info=True)
+        return default
+    if engine is None:
+        return default
+    try:
+        return getattr(engine, name, default)
+    except Exception:
+        logger.debug(
+            "context engine attribute %r unavailable", name, exc_info=True
+        )
+        return default
+
+
+def _int_or_zero(value: Any) -> int:
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, int):
+        return value
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _resolve_compaction_trigger(
+    trigger: Optional[str],
+    *,
+    force: bool,
+    focus_topic: Optional[str],
+) -> str:
+    """Resolve the outcome ``trigger`` label.
+
+    In-loop callers pass the precise source (``preflight`` / ``auto`` /
+    ``overflow``). External callers (manual ``/compress``, partial compress,
+    gateway hygiene) that do not pass ``trigger`` are inferred best-effort:
+    ``force`` / ``focus_topic`` are manual-only signals, otherwise ``auto``.
+    """
+    if isinstance(trigger, str) and trigger.strip():
+        return trigger.strip()
+    if force or focus_topic:
+        return "manual"
+    return "auto"
+
+
+def _estimate_compaction_tokens(
+    agent: Any,
+    messages: list,
+    approx_tokens: Optional[int],
+    system_message: Optional[str],
+) -> int:
+    if (
+        isinstance(approx_tokens, int)
+        and not isinstance(approx_tokens, bool)
+        and approx_tokens > 0
+    ):
+        return approx_tokens
+    try:
+        return int(
+            estimate_request_tokens_rough(
+                messages,
+                system_prompt=(
+                    getattr(agent, "_cached_system_prompt", None) or system_message or ""
+                ),
+                tools=getattr(agent, "tools", None) or None,
+            )
+        )
+    except Exception:
+        return 0
+
+
+def _message_shape_digest(messages: Any) -> tuple:
+    """Content-aware fingerprint of a message list.
+
+    Only computed when an engine observes compaction outcomes. It detects
+    progress even when the built-in compressor returns a same-length copied
+    list for a no-op, or a plugin rewrites content without changing length.
+    """
+    shape = []
+    for msg in messages or []:
+        if not isinstance(msg, dict):
+            shape.append(("?", "", 0, (), False))
+            continue
+        content = msg.get("content")
+        if isinstance(content, str):
+            fp = hashlib.sha256(
+                content.encode("utf-8", "replace")
+            ).hexdigest()[:16]
+        elif isinstance(content, list):
+            parts = []
+            for part in content:
+                if isinstance(part, dict):
+                    text = part.get("text")
+                    parts.append(
+                        text if isinstance(text, str) else str(part.get("type", ""))
+                    )
+                else:
+                    parts.append(str(part))
+            fp = hashlib.sha256(
+                "\x00".join(parts).encode("utf-8", "replace")
+            ).hexdigest()[:16]
+        elif content is None:
+            fp = ""
+        else:
+            fp = hashlib.sha256(
+                str(content).encode("utf-8", "replace")
+            ).hexdigest()[:16]
+        tool_calls = msg.get("tool_calls") or []
+        names = []
+        if isinstance(tool_calls, list):
+            for tc in tool_calls:
+                if isinstance(tc, dict):
+                    fn = tc.get("function") or {}
+                    names.append(
+                        str(fn.get("name", "")) if isinstance(fn, dict) else ""
+                    )
+                else:
+                    fn = getattr(tc, "function", None)
+                    names.append(str(getattr(fn, "name", "")))
+        shape.append(
+            (
+                str(msg.get("role", "")),
+                fp,
+                len(tool_calls) if isinstance(tool_calls, list) else 0,
+                tuple(names),
+                bool(msg.get("_compressed_summary")),
+            )
+        )
+    return tuple(shape)
 
 
 def _compression_lock_holder(agent: Any) -> str:
@@ -74,7 +289,21 @@ def check_compression_model_feasibility(agent: Any) -> None:
     *after* construction, so :func:`replay_compression_warning` re-sends
     the stored warning through the callback on the first
     ``run_conversation()`` call.
+
+    Non-fatal probe errors are recorded (redacted, length-bounded) on
+    ``agent._compression_feasibility_error`` so the next host-driven
+    compaction outcome can report them; a subsequent successful check clears
+    the marker. ``ValueError`` is a hard rejection and still propagates
+    (nothing is recorded in the marker for it). Direct callers just see the
+    exception; :func:`compress_context` emits a failed ``CompactionOutcome``
+    before re-raising.
     """
+    # A new check cycle starts here: clear any stale non-fatal marker. The
+    # except branch below records a fresh redacted value on failure.
+    try:
+        agent._compression_feasibility_error = None
+    except Exception:
+        logger.debug("could not reset compression feasibility error marker")
     if not agent.compression_enabled:
         return
     try:
@@ -245,8 +474,9 @@ def check_compression_model_feasibility(agent: Any) -> None:
         # so the session refuses to start.
         raise
     except Exception as exc:
+        error_text = _record_compression_feasibility_error(agent, exc)
         logger.debug(
-            "Compression feasibility check failed (non-fatal): %s", exc
+            "Compression feasibility check failed (non-fatal): %s", error_text
         )
 
 
@@ -277,6 +507,7 @@ def compress_context(
     task_id: str = "default",
     focus_topic: Optional[str] = None,
     force: bool = False,
+    trigger: Optional[str] = None,
 ) -> Tuple[list, str]:
     """Compress conversation context and split the session in SQLite.
 
@@ -293,6 +524,10 @@ def compress_context(
             by the manual ``/compress`` slash command so users can retry
             immediately after an auto-compress abort.  Auto-compress
             callers use the default ``False``.
+        trigger: Optional source label for the compaction outcome contract
+            (``"preflight"``, ``"auto"``, ``"overflow"``, ``"manual"``).
+            When omitted, inferred best-effort: ``force`` / ``focus_topic``
+            imply ``"manual"``, otherwise ``"auto"``.
 
     Returns:
         ``(compressed_messages, new_system_prompt)`` tuple.  When
@@ -300,7 +535,92 @@ def compress_context(
         returns the original messages unchanged and the existing system
         prompt — the session is NOT rotated.  Callers should detect the
         no-op via ``len(returned) == len(input)`` and stop the retry loop.
+
+    The lazy feasibility probe is non-fatal unless it raises ``ValueError``
+    (hard rejection, e.g. auxiliary model below the minimum context window).
+    On such a rejection observers receive a failed :class:`CompactionOutcome`
+    (``performed=False``, ``aborted=True``, ``failure_reason`` and
+    ``feasibility_error`` set) before the original ``ValueError`` propagates;
+    observer/hook failures never mask the rejection.
     """
+    _pre_msg_count = len(messages)
+    # Observability contract: only build snapshot/outcome payloads when the
+    # active engine actually overrides the hook. The built-in compressor uses
+    # the base no-op, so defaults pay zero extra token estimates / digests.
+    _engine_before = getattr(agent, "context_compressor", None)
+    _observe_outcome = engine_overrides_hook(
+        _engine_before, "on_compaction_outcome"
+    )
+    _trigger = (
+        _resolve_compaction_trigger(
+            trigger, force=force, focus_topic=focus_topic
+        )
+        if _observe_outcome
+        else "auto"
+    )
+    _tokens_before = (
+        _estimate_compaction_tokens(
+            agent, messages, approx_tokens, system_message
+        )
+        if _observe_outcome
+        else 0
+    )
+    try:
+        _shape_before = (
+            _message_shape_digest(messages) if _observe_outcome else None
+        )
+    except Exception:
+        _shape_before = None
+    _compression_count_before = (
+        _int_or_zero(_safe_engine_attr(agent, "compression_count", 0))
+        if _observe_outcome
+        else 0
+    )
+    _feasibility_error: Optional[str] = None
+
+    def _emit_outcome(
+        *,
+        performed: bool,
+        tokens_after: int,
+        messages_after: int,
+        summary: Any = "",
+        failure_reason: Any = None,
+        feasibility_error: Any = None,
+        aborted: bool = False,
+        fallback_used: bool = False,
+        dropped_messages: int = 0,
+        old_session_id: Optional[str] = None,
+        new_session_id: Optional[str] = None,
+    ) -> None:
+        """Deliver the compaction outcome (best-effort; never raises)."""
+        if not _observe_outcome:
+            return
+        try:
+            outcome = build_compaction_outcome(
+                agent,
+                performed=performed,
+                trigger=_trigger,
+                tokens_before=_tokens_before,
+                tokens_after=tokens_after,
+                messages_before=_pre_msg_count,
+                messages_after=messages_after,
+                summary=summary,
+                failure_reason=failure_reason,
+                feasibility_error=feasibility_error,
+                aborted=aborted,
+                fallback_used=fallback_used,
+                dropped_messages=dropped_messages,
+                focus_topic=focus_topic,
+                force=force,
+                old_session_id=old_session_id,
+                new_session_id=new_session_id,
+            )
+            notify_compaction_outcome(agent, outcome)
+        except Exception:
+            logger.debug(
+                "context engine compaction outcome hook failed", exc_info=True
+            )
+
     # Lazy feasibility check — run the auxiliary-provider probe + context
     # length lookup just-in-time on the first compression attempt instead of
     # at AIAgent.__init__. Saves ~400ms cold off every short session that
@@ -308,13 +628,55 @@ def compress_context(
     # The check itself sets ``agent._compression_warning`` so the
     # status-callback replay machinery still emits the warning to the user
     # the first time it would matter.
+    #
+    # Runs after observation metadata is prepared so that a hard rejection
+    # can emit a failed CompactionOutcome before the ValueError propagates.
     if not getattr(agent, "_compression_feasibility_checked", True):
         try:
+            # Reset first so a successful (or monkeypatched/no-op) probe
+            # clears a stale error from an earlier failed check.
+            agent._compression_feasibility_error = None
             check_compression_model_feasibility(agent)
+        except ValueError as exc:
+            # Hard rejection (aux model below the minimum context window):
+            # compression never started. Report the failed attempt to
+            # observers, then re-raise the original ValueError; outcome or
+            # hook errors must never mask the hard rejection.
+            if _observe_outcome:
+                error_text = _format_feasibility_error(exc)
+                try:
+                    _emit_outcome(
+                        performed=False,
+                        tokens_after=_tokens_before,
+                        messages_after=_pre_msg_count,
+                        failure_reason=error_text,
+                        feasibility_error=error_text,
+                        aborted=True,
+                    )
+                except Exception:
+                    logger.debug(
+                        "failed to emit feasibility rejection outcome",
+                        exc_info=True,
+                    )
+            raise
+        except Exception as exc:
+            # Non-fatal probe error (including an unexpected raise from a
+            # patched/custom check): record it for the outcome and continue
+            # with normal compression.
+            error_text = _record_compression_feasibility_error(agent, exc)
+            logger.debug(
+                "Compression feasibility check raised (non-fatal): %s", error_text
+            )
         finally:
             agent._compression_feasibility_checked = True
+    # Read the latest marker after the probe: carries a fresh non-fatal error
+    # (or a previously recorded one when the probe was already checked).
+    _feasibility_error = (
+        getattr(agent, "_compression_feasibility_error", None)
+        if _observe_outcome
+        else None
+    )
 
-    _pre_msg_count = len(messages)
     logger.info(
         "context compression started: session=%s messages=%d tokens=~%s model=%s focus=%r",
         agent.session_id or "none", _pre_msg_count,
@@ -409,220 +771,332 @@ def compress_context(
                     )
                 except Exception:
                     logger.debug('non-critical operation failed', exc_info=True)
+            _emit_outcome(
+                performed=False,
+                tokens_after=_tokens_before,
+                messages_after=len(messages),
+                aborted=True,
+                failure_reason="compression lock held by another path",
+                feasibility_error=_feasibility_error,
+            )
             _existing_sp = getattr(agent, "_cached_system_prompt", None)
             if not _existing_sp:
                 _existing_sp = agent._build_system_prompt(system_message)
             return messages, _existing_sp
 
+    _lock_released = False
+
     def _release_lock() -> None:
-        """Release the lock keyed on the OLD session_id (before rotation)."""
+        """Release the lock keyed on the OLD session_id (before rotation).
+
+        Idempotent: callers may release early (before slow outcome hooks or
+        user-facing callbacks), and the enclosing ``finally`` still guarantees
+        release on every error path.
+        """
+        nonlocal _lock_released
+        if _lock_released:
+            return
         if _lock_db is not None and _lock_sid and _lock_holder:
             try:
                 _lock_db.release_compression_lock(_lock_sid, _lock_holder)
             except Exception as _rel_err:
                 logger.debug("compression lock release failed: %s", _rel_err)
-
-    # Notify external memory provider before compression discards context
-    if agent._memory_manager:
-        try:
-            agent._memory_manager.on_pre_compress(messages)
-        except Exception:
-            logger.debug('non-critical operation failed', exc_info=True)
-    if agent._rag_manager:
-        try:
-            agent._rag_manager.on_pre_compress(messages)
-        except Exception:
-            logger.debug('non-critical operation failed', exc_info=True)
+        _lock_released = True
 
     try:
-        compressed = agent.context_compressor.compress(messages, current_tokens=approx_tokens, focus_topic=focus_topic, force=force)
-    except TypeError:
-        # Plugin context engine with strict signature that doesn't accept
-        # focus_topic / force — fall back to calling without them.
-        compressed = agent.context_compressor.compress(messages, current_tokens=approx_tokens)
-    except BaseException:
-        # ANY exception during compress() must release the lock so the
-        # session isn't permanently blocked from future compression.
-        _release_lock()
-        raise
-
-    # If compression aborted (aux LLM failed to produce a usable summary)
-    # the compressor returns the input messages unchanged.  Surface the
-    # error to the user, skip the session-rotation work entirely (no
-    # session has logically ended), and let auto-compress callers detect
-    # the no-op via len(returned) == len(input).
-    if getattr(agent.context_compressor, "_last_compress_aborted", False):
-        _err = getattr(agent.context_compressor, "_last_summary_error", None) or "unknown error"
-        if getattr(agent, "_last_compression_summary_warning", None) != _err:
-            agent._last_compression_summary_warning = _err
-            agent._emit_warning(
-                f"⚠ Compression aborted: {_err}. "
-                "No messages were dropped — conversation continues unchanged. "
-                "Run /compress to retry, or /new to start a fresh session."
-            )
-        _existing_sp = getattr(agent, "_cached_system_prompt", None)
-        if not _existing_sp:
-            _existing_sp = agent._build_system_prompt(system_message)
-        _release_lock()  # compression aborted — no rotation will happen
-        return messages, _existing_sp
-
-    summary_error = getattr(agent.context_compressor, "_last_summary_error", None)
-    if summary_error:
-        if getattr(agent, "_last_compression_summary_warning", None) != summary_error:
-            agent._last_compression_summary_warning = summary_error
-            agent._emit_warning(
-                f"⚠ Compression summary failed: {summary_error}. "
-                "Inserted a fallback context marker."
-            )
-    else:
-        # No hard failure — but did the configured aux model error out
-        # and get recovered by retrying on main?  Surface that so users
-        # know their auxiliary.compression.model setting is broken even
-        # though compression succeeded.
-        _aux_fail_model = getattr(agent.context_compressor, "_last_aux_model_failure_model", None)
-        _aux_fail_err = getattr(agent.context_compressor, "_last_aux_model_failure_error", None)
-        if _aux_fail_model:
-            # Dedup on (model, error) so we don't spam on every compaction
-            _aux_key = (_aux_fail_model, _aux_fail_err)
-            if getattr(agent, "_last_aux_fallback_warning_key", None) != _aux_key:
-                agent._last_aux_fallback_warning_key = _aux_key
-                agent._emit_warning(
-                    f"ℹ Configured compression model '{_aux_fail_model}' failed "
-                    f"({_aux_fail_err or 'unknown error'}). Recovered using main model — "
-                    "check auxiliary.compression.model in config.yaml."
-                )
-
-    todo_snapshot = agent._todo_store.format_for_injection()
-    if todo_snapshot:
-        compressed.append({"role": "user", "content": todo_snapshot})
-
-    agent._invalidate_system_prompt()
-    new_system_prompt = agent._build_system_prompt(system_message)
-    agent._cached_system_prompt = new_system_prompt
-
-    if agent._session_db:
-        try:
-            # Propagate title to the new session with auto-numbering
-            old_title = agent._session_db.get_session_title(agent.session_id)
-            # Trigger memory extraction on the old session before it rotates.
-            agent.commit_memory_session(messages)
-            agent._session_db.end_session(agent.session_id, "compression")
-            old_session_id = agent.session_id
-            agent.session_id = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
+        # Notify external memory provider before compression discards context
+        if agent._memory_manager:
             try:
-                from gateway.session_context import set_current_session_id
-
-                set_current_session_id(agent.session_id)
-            except Exception:
-                os.environ["intellect_SESSION_ID"] = agent.session_id
-            agent._session_db_created = False
-            # Propagate member_id from the parent session for multi-user isolation.
-            _existing_member_id = None
-            try:
-                _existing = agent._session_db.get_session(old_session_id)
-                if _existing:
-                    _existing_member_id = _existing.get("member_id")
+                agent._memory_manager.on_pre_compress(messages)
             except Exception:
                 logger.debug('non-critical operation failed', exc_info=True)
-            agent._session_db.create_session(
-                session_id=agent.session_id,
-                source=agent.platform or os.environ.get("INTELLECT_SESSION_SOURCE", "cli"),
-                model=agent.model,
-                model_config=agent._session_init_model_config,
-                parent_session_id=old_session_id,
-                member_id=_existing_member_id,
+        if agent._rag_manager:
+            try:
+                agent._rag_manager.on_pre_compress(messages)
+            except Exception:
+                logger.debug('non-critical operation failed', exc_info=True)
+
+        try:
+            try:
+                compressed = agent.context_compressor.compress(messages, current_tokens=approx_tokens, focus_topic=focus_topic, force=force)
+            except TypeError:
+                # Plugin context engine with strict signature that doesn't accept
+                # focus_topic / force — fall back to calling without them.
+                compressed = agent.context_compressor.compress(messages, current_tokens=approx_tokens)
+        except BaseException as _comp_exc:
+            # ANY exception during compress() must release the lock so the
+            # session isn't permanently blocked from future compression.
+            _release_lock()
+            _emit_outcome(
+                performed=False,
+                tokens_after=_tokens_before,
+                messages_after=_pre_msg_count,
+                aborted=True,
+                failure_reason=f"{type(_comp_exc).__name__}: {_comp_exc}",
+                feasibility_error=_feasibility_error,
             )
-            agent._session_db_created = True
-            # Auto-number the title for the continuation session
-            if old_title:
+            raise
+
+        # Track whether the engine actually compacted anything. Only needed for
+        # the outcome event, so default engines skip the digest entirely.
+        _messages_after_compression = len(compressed)
+        _performed = False
+        if _observe_outcome:
+            try:
+                _count_after = _int_or_zero(
+                    _safe_engine_attr(agent, "compression_count", 0)
+                )
+                _fallback_after = bool(
+                    _safe_engine_attr(
+                        agent, "_last_summary_fallback_used", False
+                    )
+                )
+                _performed = (
+                    _messages_after_compression != _pre_msg_count
+                    or _count_after > _compression_count_before
+                    or _fallback_after
+                    or (
+                        _shape_before is not None
+                        and _message_shape_digest(compressed) != _shape_before
+                    )
+                )
+            except Exception:
+                _performed = True
+
+        # If compression aborted (aux LLM failed to produce a usable summary)
+        # the compressor returns the input messages unchanged.  Surface the
+        # error to the user, skip the session-rotation work entirely (no
+        # session has logically ended), and let auto-compress callers detect
+        # the no-op via len(returned) == len(input).
+        if _safe_engine_attr(agent, "_last_compress_aborted", False):
+            _err = (
+                _safe_engine_attr(agent, "_last_summary_error", None)
+                or "unknown error"
+            )
+            if getattr(agent, "_last_compression_summary_warning", None) != _err:
+                agent._last_compression_summary_warning = _err
+                agent._emit_warning(
+                    f"⚠ Compression aborted: {_err}. "
+                    "No messages were dropped — conversation continues unchanged. "
+                    "Run /compress to retry, or /new to start a fresh session."
+                )
+            _existing_sp = getattr(agent, "_cached_system_prompt", None)
+            if not _existing_sp:
+                _existing_sp = agent._build_system_prompt(system_message)
+            _release_lock()  # compression aborted — no rotation will happen
+            _emit_outcome(
+                performed=False,
+                tokens_after=_tokens_before,
+                messages_after=_messages_after_compression,
+                aborted=True,
+                failure_reason=_err,
+                feasibility_error=_feasibility_error,
+            )
+            return messages, _existing_sp
+
+        summary_error = _safe_engine_attr(agent, "_last_summary_error", None)
+        if summary_error:
+            if getattr(agent, "_last_compression_summary_warning", None) != summary_error:
+                agent._last_compression_summary_warning = summary_error
+                agent._emit_warning(
+                    f"⚠ Compression summary failed: {summary_error}. "
+                    "Inserted a fallback context marker."
+                )
+        else:
+            # No hard failure — but did the configured aux model error out
+            # and get recovered by retrying on main?  Surface that so users
+            # know their auxiliary.compression.model setting is broken even
+            # though compression succeeded.
+            _aux_fail_model = _safe_engine_attr(
+                agent, "_last_aux_model_failure_model", None
+            )
+            _aux_fail_err = _safe_engine_attr(
+                agent, "_last_aux_model_failure_error", None
+            )
+            if _aux_fail_model:
+                # Dedup on (model, error) so we don't spam on every compaction
+                _aux_key = (_aux_fail_model, _aux_fail_err)
+                if getattr(agent, "_last_aux_fallback_warning_key", None) != _aux_key:
+                    agent._last_aux_fallback_warning_key = _aux_key
+                    agent._emit_warning(
+                        f"ℹ Configured compression model '{_aux_fail_model}' failed "
+                        f"({_aux_fail_err or 'unknown error'}). Recovered using main model — "
+                        "check auxiliary.compression.model in config.yaml."
+                    )
+
+        todo_snapshot = agent._todo_store.format_for_injection()
+        if todo_snapshot:
+            compressed.append({"role": "user", "content": todo_snapshot})
+
+        agent._invalidate_system_prompt()
+        new_system_prompt = agent._build_system_prompt(system_message)
+        agent._cached_system_prompt = new_system_prompt
+
+        if agent._session_db:
+            try:
+                # Propagate title to the new session with auto-numbering
+                old_title = agent._session_db.get_session_title(agent.session_id)
+                # Trigger memory extraction on the old session before it rotates.
+                agent.commit_memory_session(messages)
+                agent._session_db.end_session(agent.session_id, "compression")
+                old_session_id = agent.session_id
+                agent.session_id = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
                 try:
-                    new_title = agent._session_db.get_next_title_in_lineage(old_title)
-                    agent._session_db.set_session_title(agent.session_id, new_title)
-                except (ValueError, Exception) as e:
-                    logger.debug("Could not propagate title on compression: %s", e)
-            agent._session_db.update_system_prompt(agent.session_id, new_system_prompt)
-            # Reset flush cursor — new session starts with no messages written
-            agent._last_flushed_db_idx = 0
-        except Exception as e:
-            logger.warning("Session DB compression split failed — new session will NOT be indexed: %s", e)
+                    from gateway.session_context import set_current_session_id
 
-    # Notify the context engine that the session_id rotated because of
-    # compression (not a fresh /new). Plugin engines (e.g. intellect-lcm) use
-    # boundary_reason="compression" to preserve DAG lineage across the
-    # rollover instead of re-initializing fresh per-session state.
-    # See intellect-lcm#68. Built-in ContextCompressor ignores kwargs.
-    try:
-        _old_sid = locals().get("old_session_id")
-        if _old_sid and hasattr(agent.context_compressor, "on_session_start"):
-            agent.context_compressor.on_session_start(
-                agent.session_id or "",
-                boundary_reason="compression",
-                old_session_id=_old_sid,
-                conversation_id=getattr(agent, "_gateway_session_key", None),
+                    set_current_session_id(agent.session_id)
+                except Exception:
+                    os.environ["intellect_SESSION_ID"] = agent.session_id
+                agent._session_db_created = False
+                # Propagate member_id from the parent session for multi-user isolation.
+                _existing_member_id = None
+                try:
+                    _existing = agent._session_db.get_session(old_session_id)
+                    if _existing:
+                        _existing_member_id = _existing.get("member_id")
+                except Exception:
+                    logger.debug('non-critical operation failed', exc_info=True)
+                agent._session_db.create_session(
+                    session_id=agent.session_id,
+                    source=agent.platform or os.environ.get("INTELLECT_SESSION_SOURCE", "cli"),
+                    model=agent.model,
+                    model_config=agent._session_init_model_config,
+                    parent_session_id=old_session_id,
+                    member_id=_existing_member_id,
+                )
+                agent._session_db_created = True
+                # Auto-number the title for the continuation session
+                if old_title:
+                    try:
+                        new_title = agent._session_db.get_next_title_in_lineage(old_title)
+                        agent._session_db.set_session_title(agent.session_id, new_title)
+                    except (ValueError, Exception) as e:
+                        logger.debug("Could not propagate title on compression: %s", e)
+                agent._session_db.update_system_prompt(agent.session_id, new_system_prompt)
+                # Reset flush cursor — new session starts with no messages written
+                agent._last_flushed_db_idx = 0
+            except Exception as e:
+                logger.warning("Session DB compression split failed — new session will NOT be indexed: %s", e)
+
+        # Notify the context engine that the session_id rotated because of
+        # compression (not a fresh /new). Plugin engines (e.g. intellect-lcm) use
+        # boundary_reason="compression" to preserve DAG lineage across the
+        # rollover instead of re-initializing fresh per-session state.
+        # See intellect-lcm#68. Built-in ContextCompressor ignores kwargs.
+        try:
+            _old_sid = locals().get("old_session_id")
+            if _old_sid and hasattr(agent.context_compressor, "on_session_start"):
+                agent.context_compressor.on_session_start(
+                    agent.session_id or "",
+                    boundary_reason="compression",
+                    old_session_id=_old_sid,
+                    conversation_id=getattr(agent, "_gateway_session_key", None),
+                )
+        except Exception as _ce_err:
+            logger.debug("context engine on_session_start (compression): %s", _ce_err)
+
+        # Notify memory providers of the compression-driven session_id rotation
+        # so provider-cached per-session state (Hindsight's _document_id,
+        # accumulated turn buffers, counters) refreshes. reset=False because
+        # the logical conversation continues; only the id and DB row rolled
+        # over. See #6672.
+        try:
+            _old_sid = locals().get("old_session_id")
+            if _old_sid and agent._memory_manager:
+                agent._memory_manager.on_session_switch(
+                    agent.session_id or "",
+                    parent_session_id=_old_sid,
+                    reset=False,
+                    reason="compression",
+                )
+        except Exception as _me_err:
+            logger.debug("memory manager on_session_switch (compression): %s", _me_err)
+
+        # Warn on repeated compressions (quality degrades with each pass)
+        _cc = _int_or_zero(_safe_engine_attr(agent, "compression_count", 0))
+        if _cc >= 2:
+            agent._vprint(
+                f"{agent.log_prefix}⚠️  Session compressed {_cc} times — "
+                f"accuracy may degrade. Consider /new to start fresh.",
+                force=True,
             )
-    except Exception as _ce_err:
-        logger.debug("context engine on_session_start (compression): %s", _ce_err)
 
-    # Notify memory providers of the compression-driven session_id rotation
-    # so provider-cached per-session state (Hindsight's _document_id,
-    # accumulated turn buffers, counters) refreshes. reset=False because
-    # the logical conversation continues; only the id and DB row rolled
-    # over. See #6672.
-    try:
-        _old_sid = locals().get("old_session_id")
-        if _old_sid and agent._memory_manager:
-            agent._memory_manager.on_session_switch(
-                agent.session_id or "",
-                parent_session_id=_old_sid,
-                reset=False,
-                reason="compression",
-            )
-    except Exception as _me_err:
-        logger.debug("memory manager on_session_switch (compression): %s", _me_err)
-
-    # Warn on repeated compressions (quality degrades with each pass)
-    _cc = agent.context_compressor.compression_count
-    if _cc >= 2:
-        agent._vprint(
-            f"{agent.log_prefix}⚠️  Session compressed {_cc} times — "
-            f"accuracy may degrade. Consider /new to start fresh.",
-            force=True,
+        # Keep the post-compression rough estimate for diagnostics, but do not
+        # treat it as provider-reported prompt usage. Schema-heavy rough estimates
+        # can remain above threshold even after the next real API request fits.
+        _compressed_est = estimate_request_tokens_rough(
+            compressed,
+            system_prompt=new_system_prompt or "",
+            tools=agent.tools or None,
         )
+        try:
+            _engine_state = agent.context_compressor
+            _engine_state.last_compression_rough_tokens = _compressed_est
+            _engine_state.last_prompt_tokens = -1
+            _engine_state.last_completion_tokens = 0
+            _engine_state.awaiting_real_usage_after_compression = True
+        except Exception:
+            logger.debug(
+                "context engine post-compression state update failed",
+                exc_info=True,
+            )
 
-    # Keep the post-compression rough estimate for diagnostics, but do not
-    # treat it as provider-reported prompt usage. Schema-heavy rough estimates
-    # can remain above threshold even after the next real API request fits.
-    _compressed_est = estimate_request_tokens_rough(
-        compressed,
-        system_prompt=new_system_prompt or "",
-        tools=agent.tools or None,
-    )
-    agent.context_compressor.last_compression_rough_tokens = _compressed_est
-    agent.context_compressor.last_prompt_tokens = -1
-    agent.context_compressor.last_completion_tokens = 0
-    agent.context_compressor.awaiting_real_usage_after_compression = True
+        # Clear the file-read dedup cache.  After compression the original
+        # read content is summarised away — if the model re-reads the same
+        # file it needs the full content, not a "file unchanged" stub.
+        try:
+            from tools.file_tools import reset_file_dedup
+            reset_file_dedup(task_id)
+        except Exception:
+            logger.debug('non-critical operation failed', exc_info=True)
 
-    # Clear the file-read dedup cache.  After compression the original
-    # read content is summarised away — if the model re-reads the same
-    # file it needs the full content, not a "file unchanged" stub.
-    try:
-        from tools.file_tools import reset_file_dedup
-        reset_file_dedup(task_id)
-    except Exception:
-        logger.debug('non-critical operation failed', exc_info=True)
-
-    logger.info(
-        "context compression done: session=%s messages=%d->%d rough_tokens=~%s awaiting_real_usage=true",
-        agent.session_id or "none", _pre_msg_count, len(compressed),
-        f"{_compressed_est:,}",
-    )
-    # Release the lock on the OLD session_id only AFTER rotation completed
-    # and all post-rotation bookkeeping (memory manager, context engine,
-    # file dedup) ran. A concurrent path that wakes up the moment we
-    # release will see the NEW session_id in state.db / SessionEntry and
-    # acquire on that — no race against our just-finished work.
-    _release_lock()
-    return compressed, new_system_prompt
+        logger.info(
+            "context compression done: session=%s messages=%d->%d rough_tokens=~%s awaiting_real_usage=true",
+            agent.session_id or "none", _pre_msg_count, len(compressed),
+            f"{_compressed_est:,}",
+        )
+        try:
+            _summary_engine = getattr(agent, "context_compressor", None)
+        except Exception:
+            _summary_engine = None
+        _summary_text = _resolve_compaction_summary(_summary_engine)
+        _fallback_used = bool(
+            _safe_engine_attr(agent, "_last_summary_fallback_used", False)
+        )
+        _dropped_messages = _int_or_zero(
+            _safe_engine_attr(agent, "_last_summary_dropped_count", 0)
+        )
+        try:
+            _new_session_id = str(getattr(agent, "session_id", "") or "")
+        except Exception:
+            _new_session_id = ""
+        # Release the lock on the OLD session_id only AFTER rotation completed
+        # and all post-rotation bookkeeping (memory manager, context engine,
+        # file dedup) ran. Release BEFORE invoking the outcome observer: a
+        # slow/third-party hook must not extend lock occupancy. A concurrent
+        # path that wakes up the moment we release will see the NEW session_id
+        # in state.db / SessionEntry and acquire on that — no race against our
+        # just-finished work. The enclosing ``finally`` releases too
+        # (idempotently) on every error path.
+        _release_lock()
+        _emit_outcome(
+            performed=_performed,
+            # A no-op attempt must not report an unrelated rough re-estimate as
+            # "after": tokens only move when compaction actually ran.
+            tokens_after=_compressed_est if _performed else _tokens_before,
+            messages_after=_messages_after_compression,
+            summary=_summary_text,
+            failure_reason=summary_error,
+            feasibility_error=_feasibility_error,
+            aborted=False,
+            fallback_used=_fallback_used,
+            dropped_messages=_dropped_messages,
+            old_session_id=locals().get("old_session_id"),
+            new_session_id=_new_session_id,
+        )
+        return compressed, new_system_prompt
+    finally:
+        _release_lock()
 
 
 def try_shrink_image_parts_in_messages(api_messages: list) -> bool:

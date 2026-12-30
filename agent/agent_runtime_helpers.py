@@ -33,6 +33,7 @@ from typing import Any, Dict, List, Optional
 
 from intellect_cli.timeouts import get_provider_request_timeout
 from agent.tool_dispatch_helpers import _trajectory_normalize_msg, make_tool_result_message
+from agent.tool_attempts import managed_tool_attempt_call
 from agent.trajectory import convert_scratchpad_to_think
 from agent.credential_pool import STATUS_EXHAUSTED
 from agent.error_classifier import FailoverReason
@@ -1723,22 +1724,28 @@ def _invoke_tool_body(
         )
     elif function_name == "memory":
         target = function_args.get("target", "memory")
-        from tools.memory_tool import memory_tool as _memory_tool
+        from tools.memory_tool import (
+            memory_tool as _memory_tool,
+            notify_memory_provider_writes as _notify_memory_provider_writes,
+        )
         result = _memory_tool(
             action=function_args.get("action"),
             target=target,
             content=function_args.get("content"),
             old_text=function_args.get("old_text"),
+            operations=function_args.get("operations"),
             store=agent._memory_store,
         )
-        # Bridge: notify external memory provider of built-in memory writes
-        if agent._memory_manager and function_args.get("action") in {"add", "replace"}:
+        # Bridge: notify external memory providers of committed changes only
+        # (failed/refused/staged results and unchanged adds are skipped).
+        if agent._memory_manager:
             try:
-                agent._memory_manager.on_memory_write(
-                    function_args.get("action", ""),
-                    target,
-                    function_args.get("content", ""),
-                    metadata=agent._build_memory_write_metadata(
+                _notify_memory_provider_writes(
+                    agent._memory_manager,
+                    agent._memory_store,
+                    result,
+                    function_args,
+                    build_metadata=lambda: agent._build_memory_write_metadata(
                         task_id=effective_task_id,
                         tool_call_id=tool_call_id,
                     ),
@@ -1758,15 +1765,20 @@ def _invoke_tool_body(
     elif function_name == "delegate_task":
         return agent._dispatch_delegate_task(function_args)
     else:
-        return _ra().handle_function_call(
-            function_name, function_args, effective_task_id,
-            tool_call_id=tool_call_id,
-            session_id=agent.session_id or "",
-            enabled_tools=list(agent.valid_tool_names) if agent.valid_tool_names else None,
-            skip_pre_tool_call_hook=True,
-            enabled_toolsets=getattr(agent, "enabled_toolsets", None),
-            disabled_toolsets=getattr(agent, "disabled_toolsets", None),
-        )
+        # The concurrent executor records the top-level attempt before
+        # dispatching; mark this model_tools call managed so the central
+        # attempt gate skips the already-recorded call while still recording
+        # nested/direct dispatches initiated by the handler.
+        with managed_tool_attempt_call():
+            return _ra().handle_function_call(
+                function_name, function_args, effective_task_id,
+                tool_call_id=tool_call_id,
+                session_id=agent.session_id or "",
+                enabled_tools=list(agent.valid_tool_names) if agent.valid_tool_names else None,
+                skip_pre_tool_call_hook=True,
+                enabled_toolsets=getattr(agent, "enabled_toolsets", None),
+                disabled_toolsets=getattr(agent, "disabled_toolsets", None),
+            )
 
 
 def repair_tool_call(agent, tool_name: str) -> str | None:

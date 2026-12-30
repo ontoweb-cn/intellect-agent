@@ -1,0 +1,12 @@
+[e2e] isolated HOME=/tmp/ia-r06-e2e-a1ymhn0j/home INTELLECT_HOME=/tmp/ia-r06-e2e-a1ymhn0j/iaint
+[e2e] CLI=/Users/simon/workspace/intellect-agent/.venv/bin/intellect
+[e2e] scenario 1: real gateway A + real CLI drain/status/cancel
+[e2e] scenario 1 passed (gateway A pid=67166)
+[e2e] scenario 2: real update helper drain + real restart (A -> B)
+[e2e] scenario 2 passed (A pid=67166 -> B pid=67269)
+[e2e] scenario 3a: updater SIGKILL with running gateway watcher
+[e2e] scenario 3a passed (dead owner released in 0.409s)
+[e2e] scenario 3b: dead-owner marker before new gateway startup
+[e2e] scenario 3b passed (new gateway D pid=67348)
+[e2e] ALL SCENARIOS PASSED
+[e2e] status=passed assertions=47 passed, 0 failed; report=/Users/simon/workspace/intellect-agent/tests/e2e-tests/results/hermes-ref-hardening/r06-multiprocess-e2e-report.json

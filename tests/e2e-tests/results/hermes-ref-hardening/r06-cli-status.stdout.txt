@@ -1,0 +1,18 @@
+✓ Gateway is running (PID: 67166)
+  (Running manually, not as a system service)
+
+Recent gateway health:
+  ⏳ Gateway draining for shutdown (0 active agent(s))
+
+To install as a service:
+  intellect gateway install
+  sudo intellect gateway install --system
+
+External drain:
+  ⏳ External drain active (source: control socket)
+    Principal: cli
+    Reason: r06 e2e manual
+    Requested: 2026-12-30T05:11:46.267408+00:00
+    Expires: 2026-12-30T06:11:46.267408+00:00
+
+Active background tasks: 0

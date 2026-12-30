@@ -565,6 +565,7 @@ class ContextCompressor(ContextEngine):
         self._context_probed = False
         self._context_probe_persistable = False
         self._previous_summary = None
+        self._last_summary_text = ""
         self._last_summary_error = None
         self._last_summary_dropped_count = 0
         self._last_summary_fallback_used = False
@@ -736,6 +737,10 @@ class ContextCompressor(ContextEngine):
 
         # Stores the previous compaction summary for iterative updates
         self._previous_summary: Optional[str] = None
+        # Final handoff summary produced by the most recent compress() call
+        # (empty on abort / no-op). Read by the host to fill the
+        # CompactionOutcome contract without re-parsing the message list.
+        self._last_summary_text: str = ""
         # Anti-thrashing: track whether last compression was effective
         self._last_compression_savings_pct: float = 100.0
         self._ineffective_compression_count: int = 0
@@ -2034,6 +2039,7 @@ The user has requested that this compaction PRIORITISE preserving all informatio
         self._last_aux_model_failure_error = None
         self._last_aux_model_failure_model = None
         self._last_compress_aborted = False
+        self._last_summary_text = ""
 
         # Manual /compress (force=True) bypasses the failure cooldown so the
         # user can retry immediately after an auto-compress abort.  Without
@@ -2255,6 +2261,10 @@ The user has requested that this compaction PRIORITISE preserving all informatio
             )
             logger.info("Compression #%d complete", self.compression_count)
 
+        # Record the final handoff text (LLM summary or deterministic
+        # fallback) for the host's CompactionOutcome notification. Aborts and
+        # no-op returns above leave this empty.
+        self._last_summary_text = summary
         return compressed
 
     # ------------------------------------------------------------------

@@ -1892,6 +1892,15 @@ def run_due(
             the gateway is stopped between triggers).  Exactly-once is preserved
             by the ``advance_next_run`` pass below.
 
+            Jobs opted into ``jitter_seconds`` are held by ``get_due_jobs``
+            until their deterministic spread offset passes, so a synchronized
+            batch starts across ticks instead of all at once.  With
+            ``catch_up=True`` (external trigger) those fires are exact and are
+            not spread; manual triggers are never held either.  Offsets are
+            bounded below both the catch-up window and the slot's interval to
+            the next occurrence (every-minute schedules are never delayed), so
+            a delayed run cannot skip the following slot.
+
     Returns:
         Number of jobs executed (0 if another run is already in progress)
     """
@@ -1925,6 +1934,15 @@ def run_due(
         # Advance next_run_at for all recurring jobs FIRST, under the file lock,
         # before any execution begins.  This preserves at-most-once semantics.
         for job in due_jobs:
+            _spread = job.get("_spread_seconds") or 0
+            if _spread:
+                logger.info(
+                    "Job '%s': starting %ss after its scheduled slot %s (jitter_seconds=%s)",
+                    job.get("name") or job["id"],
+                    _spread,
+                    job.get("next_run_at"),
+                    job.get("jitter_seconds"),
+                )
             advance_next_run(job["id"])
 
         # Resolve max parallel workers: env var > config.yaml > unbounded.

@@ -33,6 +33,8 @@ Configuration in config.yaml::
 """
 
 import asyncio
+import functools
+import html
 import json
 import logging
 import os
@@ -44,10 +46,11 @@ import sys
 import threading
 import time
 import webbrowser
+from collections.abc import Callable, Iterable
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlparse, urlsplit, urlunsplit
 from intellect_constants import secure_parent_dir
 
 from tools import mcp_compat
@@ -87,12 +90,25 @@ class OAuthNonInteractiveError(RuntimeError):
     """Raised when OAuth requires browser interaction in a non-interactive env."""
 
 
+class OAuthCallbackBindError(OAuthNonInteractiveError):
+    """Raised when the local OAuth callback listener cannot bind its port.
+
+    Subclasses :class:`OAuthNonInteractiveError` so callers that classify
+    OAuth failures keep treating it as an auth-flow failure, while the
+    distinct type/message lets callers and tests tell a port-bind problem
+    apart from a genuine callback timeout.
+    """
+
+
 # ---------------------------------------------------------------------------
 # Module-level state
 # ---------------------------------------------------------------------------
 
-# Port used by the most recent build_oauth_auth() call.  Exposed so that
-# tests can verify the callback server and the redirect_uri share a port.
+# Legacy module-level port from the most recent provider build.  Kept for
+# backward compatibility and direct-call tests only: each provider now binds
+# its own callback port through its redirect/callback handler partials (see
+# ``_bind_provider_handlers``), so building a second provider no longer
+# overwrites the first provider's callback port (issue #5344 / review P2-9).
 _oauth_port: int | None = None
 
 
@@ -126,8 +142,186 @@ def _get_token_dir() -> Path:
 
 
 def _safe_filename(name: str) -> str:
-    """Sanitize a server name for use as a filename (no path separators)."""
+    """Sanitize a server name for use as a filename (no path separators).
+
+    Note: distinct server names may collide after sanitization (e.g. ``a.b``
+    and ``a_b``).  Credential deletion paths therefore check for configured
+    name collisions before removing files (see ``remove_oauth_tokens``).
+    """
     return re.sub(r"[^\w\-]", "_", name).strip("_")[:128] or "default"
+
+
+# Key embedded in the tokens JSON recording which MCP server URL the token
+# was issued for. Changing it invalidates every existing binding.
+_RESOURCE_FIELD = "intellect_resource"
+
+
+def _normalize_server_url(server_url: str | None) -> str | None:
+    """Normalize a server URL for token binding.
+
+    Cosmetic differences in spelling must not break the binding: scheme and
+    host case, default ports (``:443`` for https, ``:80`` for http), trailing
+    slashes, and URL fragments are normalized away. Path and query are kept
+    because distinct MCP endpoints on the same host are distinct OAuth
+    resources (e.g. Notion's ``https://mcp.notion.com/mcp`` — see #16015).
+    Trailing slashes are deliberately treated as cosmetic (``/mcp`` and
+    ``/mcp/`` normalize to the same binding); query strings, including their
+    exact spelling, take part in the binding.
+
+    Returns ``None`` for ``None``/blank input (storage stays unbound). Non-URL
+    identifiers are kept verbatim (minus trailing slashes).
+    """
+    if server_url is None:
+        return None
+    raw = str(server_url).strip()
+    if not raw:
+        return None
+    try:
+        parsed = urlsplit(raw)
+        scheme = parsed.scheme.lower()
+        host = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return raw.rstrip("/") or raw
+    if not scheme or not host:
+        return raw.rstrip("/") or raw
+
+    host_part = host.lower()
+    if ":" in host_part:  # IPv6 literal; hostname stripped the brackets
+        host_part = f"[{host_part}]"
+    default_port = (scheme == "http" and port == 80) or (
+        scheme == "https" and port == 443
+    )
+    netloc = host_part
+    if port is not None and not default_port:
+        netloc = f"{host_part}:{port}"
+    if parsed.username is not None:
+        userinfo = parsed.username
+        if parsed.password is not None:
+            userinfo = f"{userinfo}:{parsed.password}"
+        netloc = f"{userinfo}@{netloc}"
+
+    path = parsed.path or ""
+    if len(path) > 1:
+        path = path.rstrip("/")
+    if path == "/":
+        path = ""
+    return urlunsplit((scheme, netloc, path, parsed.query, ""))
+
+
+# Public alias for callers/tests that want to compare identifiers.
+normalize_server_url = _normalize_server_url
+
+
+def redact_server_url(server_url: str | None) -> str:
+    """Return a log/display-safe form of *server_url*: scheme+host+path.
+
+    Userinfo (``user:password@``), query strings and fragments are dropped so
+    embedded credentials or sensitive query parameters never reach logs or
+    error prompts.  Opaque non-URL identifiers are returned only when they do
+    not look credential-bearing; otherwise ``<redacted>``.
+    """
+    if server_url is None:
+        return ""
+    raw = str(server_url).strip()
+    if not raw:
+        return ""
+    try:
+        parsed = urlsplit(raw)
+        scheme = parsed.scheme.lower()
+        host = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return "<redacted-url>"
+    if not scheme or not host:
+        if any(ch in raw for ch in ("@", "?", "=", "#")):
+            return "<redacted>"
+        return raw[:80] + ("…" if len(raw) > 80 else "")
+    host_part = host.lower()
+    if ":" in host_part:  # IPv6 literal; hostname stripped the brackets
+        host_part = f"[{host_part}]"
+    default_port = (scheme == "http" and port == 80) or (
+        scheme == "https" and port == 443
+    )
+    netloc = host_part
+    if port is not None and not default_port:
+        netloc = f"{host_part}:{port}"
+    return urlunsplit((scheme, netloc, parsed.path or "", "", ""))
+
+
+# Query keys that conventionally carry static credentials.  Keys are compared
+# after stripping non-alphanumeric characters and lowercasing.
+_SENSITIVE_QUERY_KEYS = frozenset({
+    "accesstoken",
+    "auth",
+    "authorization",
+    "bearer",
+    "clientsecret",
+    "credential",
+    "credentials",
+    "idtoken",
+    "key",
+    "apikey",
+    "password",
+    "passwd",
+    "pwd",
+    "refreshtoken",
+    "secret",
+    "session",
+    "sessionid",
+    "sig",
+    "signature",
+    "token",
+    "xapikey",
+})
+_SENSITIVE_QUERY_SUFFIXES = (
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "apikey",
+    "credential",
+    "credentials",
+    "signature",
+    "authkey",
+    "accesskey",
+)
+
+
+def _is_sensitive_query_key(key: str) -> bool:
+    normalized = re.sub(r"[^a-z0-9]", "", str(key).lower())
+    if not normalized:
+        return False
+    if normalized in _SENSITIVE_QUERY_KEYS:
+        return True
+    return any(normalized.endswith(suffix) for suffix in _SENSITIVE_QUERY_SUFFIXES)
+
+
+def url_has_embedded_credentials(url: str | None) -> bool:
+    """True when *url* embeds static credentials in userinfo or query/fragment.
+
+    Used by interactive OAuth entry points to refuse URLs that smuggle a static
+    secret into an OAuth flow (where it would be re-exposed in prompts/logs).
+    """
+    if not url:
+        return False
+    raw = str(url).strip()
+    if not raw:
+        return False
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return True  # unparseable URL could hide credentials
+    if parsed.username is not None or parsed.password is not None:
+        return True
+    for key in parse_qs(parsed.query, keep_blank_values=True):
+        if _is_sensitive_query_key(key):
+            return True
+    if parsed.fragment:
+        for key in parse_qs(parsed.fragment, keep_blank_values=True):
+            if _is_sensitive_query_key(key):
+                return True
+    return False
 
 
 def _find_free_port() -> int:
@@ -225,10 +419,46 @@ class intellectTokenStorage:
         INTELLECT_HOME/mcp-tokens/<server_name>.json         -- tokens
         INTELLECT_HOME/mcp-tokens/<server_name>.client.json   -- client info
         INTELLECT_HOME/mcp-tokens/<server_name>.meta.json     -- oauth server metadata
+
+    When constructed with ``server_url`` (or ``resource``), the token,
+    client-info, and OAuth-metadata files are bound to that MCP server URL:
+    ``set_tokens``/``set_client_info``/``save_oauth_metadata`` record the
+    normalized URL under ``intellect_resource``, and the matching readers
+    refuse files issued for a different URL (return ``None``, log a warning,
+    leave the file in place). Without a URL the storage keeps the legacy
+    name-only behavior so existing construction sites stay backward
+    compatible.
+
+    Legacy files with no ``intellect_resource`` field are **never adopted** by
+    a bound storage: an unbound file may belong to any URL (for example the
+    old config URL before a server was repointed), so treating it as a
+    credential for the current URL would bypass URL isolation. Such files are
+    left untouched and treated as absent, forcing a fresh authorization.
+    Unbound storages (``server_url=None``) retain the legacy name-only read
+    behavior for callers that construct them without a URL.
     """
 
-    def __init__(self, server_name: str):
+    def __init__(
+        self,
+        server_name: str,
+        server_url: str | None = None,
+        *,
+        resource: str | None = None,
+    ):
         self._server_name = _safe_filename(server_name)
+        self._server_url = _normalize_server_url(
+            server_url if server_url is not None else resource
+        )
+
+    @property
+    def server_url(self) -> str | None:
+        """Normalized server URL this storage is bound to (None = unbound)."""
+        return self._server_url
+
+    @property
+    def resource(self) -> str | None:
+        """Alias for :attr:`server_url` (the OAuth resource identifier)."""
+        return self._server_url
 
     def _tokens_path(self) -> Path:
         return _get_token_dir() / f"{self._server_name}.json"
@@ -239,12 +469,101 @@ class intellectTokenStorage:
     def _meta_path(self) -> Path:
         return _get_token_dir() / f"{self._server_name}.meta.json"
 
+    # -- resource binding helpers ------------------------------------------
+
+    def _binding_decision(self, data: dict, *, kind: str, path: Path) -> bool:
+        """Decide whether a raw JSON payload may be used for this storage.
+
+        Unbound storages accept everything. For bound storages, a stored
+        ``intellect_resource`` must exist and normalize to the configured URL:
+        a missing/blank binding (legacy unbound file) or a binding for another
+        URL is rejected with a warning while the file is preserved. Legacy
+        files are never adopted in place.
+        """
+        expected = self._server_url
+        if expected is None:
+            return True
+        stored_raw = data.get(_RESOURCE_FIELD)
+        stored_resource = (
+            _normalize_server_url(str(stored_raw))
+            if stored_raw is not None
+            else None
+        )
+        if not stored_resource:
+            logger.warning(
+                "MCP OAuth server URL binding missing for '%s' (%s): legacy "
+                "unbound file has no intellect_resource; refusing to adopt it "
+                "for %s — re-authentication required (file left untouched: %s).",
+                self._server_name,
+                kind,
+                redact_server_url(expected),
+                path,
+            )
+            return False
+        if stored_resource != expected:
+            logger.warning(
+                "MCP OAuth server URL mismatch for '%s' (%s): stored %s is "
+                "bound to %s, but the configured server_url is %s — does not "
+                "match; ignoring stored %s (file left untouched: %s).",
+                self._server_name,
+                kind,
+                kind,
+                redact_server_url(stored_resource),
+                redact_server_url(expected),
+                kind,
+                path,
+            )
+            return False
+        return True
+
     # -- tokens ------------------------------------------------------------
 
     async def get_tokens(self) -> "OAuthToken | None":
-        data = _read_json(self._tokens_path())
+        path = self._tokens_path()
+        data = _read_json(path)
         if data is None:
             return None
+        if not isinstance(data, dict):
+            logger.warning(
+                "Corrupt tokens at %s -- ignoring: expected a JSON object",
+                path,
+            )
+            return None
+
+        # Resource binding: tokens issued for one MCP server URL must never be
+        # handed to a server configured at a different URL. A mismatch — or a
+        # legacy file with no binding at all — is treated as "no token"
+        # (forces re-authentication) without deleting or rewriting the file.
+        expected_resource = self._server_url
+        if expected_resource is not None:
+            stored_raw = data.get(_RESOURCE_FIELD)
+            stored_resource = (
+                _normalize_server_url(str(stored_raw))
+                if stored_raw is not None
+                else None
+            )
+            if not stored_resource:
+                logger.warning(
+                    "MCP OAuth server URL binding missing for '%s' (token): "
+                    "legacy unbound file has no intellect_resource; ignoring "
+                    "it — re-authentication required for %s (token file left "
+                    "untouched).",
+                    self._server_name,
+                    redact_server_url(expected_resource),
+                )
+                return None
+            if stored_resource != expected_resource:
+                logger.warning(
+                    "MCP OAuth server URL mismatch for '%s': stored token "
+                    "was issued for %s, but the configured server_url %s "
+                    "does not match — ignoring stored token "
+                    "(re-authentication required; token file left untouched).",
+                    self._server_name,
+                    redact_server_url(stored_resource),
+                    redact_server_url(expected_resource),
+                )
+                return None
+
         # Intellect records an absolute wall-clock ``expires_at`` alongside the
         # SDK's serialized token (see ``set_tokens``). On read we rewrite
         # ``expires_in`` to the remaining seconds so the SDK's downstream
@@ -275,10 +594,12 @@ class intellectTokenStorage:
                 except (TypeError, ValueError):
                     pass
         try:
-            return OAuthToken.model_validate(data)
+            token = OAuthToken.model_validate(data)
         except (ValueError, TypeError, KeyError) as exc:
             logger.warning("Corrupt tokens at %s -- ignoring: %s", self._tokens_path(), exc)
             return None
+
+        return token
 
     async def set_tokens(self, tokens: "OAuthToken") -> None:
         payload = tokens.model_dump(mode="json", exclude_none=True)
@@ -297,23 +618,44 @@ class intellectTokenStorage:
                 # Mock tokens or unusual shapes: skip the expires_at write
                 # rather than fail persistence.
                 pass
+        if self._server_url is not None:
+            payload[_RESOURCE_FIELD] = self._server_url
         _write_json(self._tokens_path(), payload)
         logger.debug("OAuth tokens saved for %s", self._server_name)
 
     # -- client info -------------------------------------------------------
 
     async def get_client_info(self) -> "OAuthClientInformationFull | None":
-        data = _read_json(self._client_info_path())
+        path = self._client_info_path()
+        data = _read_json(path)
         if data is None:
             return None
-        try:
-            return OAuthClientInformationFull.model_validate(data)
-        except (ValueError, TypeError, KeyError) as exc:
-            logger.warning("Corrupt client info at %s -- ignoring: %s", self._client_info_path(), exc)
+        if not isinstance(data, dict):
+            logger.warning(
+                "Corrupt client info at %s -- ignoring: expected a JSON object",
+                path,
+            )
             return None
+        allowed = self._binding_decision(
+            data, kind="client info", path=path
+        )
+        if not allowed:
+            return None
+        # OAuthClientInformationFull ignores unknown fields, so strip our
+        # binding marker before model validation (and tolerate strict schemas).
+        payload = {k: v for k, v in data.items() if k != _RESOURCE_FIELD}
+        try:
+            client_info = OAuthClientInformationFull.model_validate(payload)
+        except (ValueError, TypeError, KeyError) as exc:
+            logger.warning("Corrupt client info at %s -- ignoring: %s", path, exc)
+            return None
+        return client_info
 
     async def set_client_info(self, client_info: "OAuthClientInformationFull") -> None:
-        _write_json(self._client_info_path(), client_info.model_dump(mode="json", exclude_none=True))
+        payload = client_info.model_dump(mode="json", exclude_none=True)
+        if self._server_url is not None:
+            payload[_RESOURCE_FIELD] = self._server_url
+        _write_json(self._client_info_path(), payload)
         logger.debug("OAuth client info saved for %s", self._server_name)
 
     # -- oauth server metadata --------------------------------------------
@@ -325,18 +667,35 @@ class intellectTokenStorage:
     # forces a full browser re-authorization.
 
     def save_oauth_metadata(self, metadata: "OAuthMetadata") -> None:
-        _write_json(self._meta_path(), metadata.model_dump(exclude_none=True, mode="json"))
+        payload = metadata.model_dump(exclude_none=True, mode="json")
+        if self._server_url is not None:
+            payload[_RESOURCE_FIELD] = self._server_url
+        _write_json(self._meta_path(), payload)
         logger.debug("OAuth metadata saved for %s", self._server_name)
 
     def load_oauth_metadata(self) -> "OAuthMetadata | None":
-        data = _read_json(self._meta_path())
+        path = self._meta_path()
+        data = _read_json(path)
         if data is None:
             return None
-        try:
-            return OAuthMetadata.model_validate(data)
-        except (ValueError, TypeError, KeyError) as exc:
-            logger.warning("Corrupt OAuth metadata at %s -- ignoring: %s", self._meta_path(), exc)
+        if not isinstance(data, dict):
+            logger.warning(
+                "Corrupt OAuth metadata at %s -- ignoring: expected a JSON object",
+                path,
+            )
             return None
+        allowed = self._binding_decision(
+            data, kind="OAuth metadata", path=path
+        )
+        if not allowed:
+            return None
+        payload = {k: v for k, v in data.items() if k != _RESOURCE_FIELD}
+        try:
+            metadata = OAuthMetadata.model_validate(payload)
+        except (ValueError, TypeError, KeyError) as exc:
+            logger.warning("Corrupt OAuth metadata at %s -- ignoring: %s", path, exc)
+            return None
+        return metadata
 
     # -- cleanup -----------------------------------------------------------
 
@@ -346,8 +705,28 @@ class intellectTokenStorage:
             p.unlink(missing_ok=True)
 
     def has_cached_tokens(self) -> bool:
-        """Return True if we have tokens on disk (may be expired)."""
-        return self._tokens_path().exists()
+        """Return True if we have tokens on disk (may be expired).
+
+        When bound to a server URL, tokens issued for a different URL do not
+        count as cached, and neither do legacy files without a binding: they
+        are treated as absent until the user re-authorizes. Unbound storages
+        (``server_url=None``) keep the legacy "any token file" behavior.
+        """
+        path = self._tokens_path()
+        if not path.exists():
+            return False
+        if self._server_url is None:
+            return True
+        data = _read_json(path)
+        if not isinstance(data, dict):
+            return False
+        stored_raw = data.get(_RESOURCE_FIELD)
+        if stored_raw is None:
+            return False
+        stored_resource = _normalize_server_url(str(stored_raw))
+        if not stored_resource:
+            return False
+        return stored_resource == self._server_url
 
 
 # ---------------------------------------------------------------------------
@@ -359,37 +738,81 @@ def _make_callback_handler() -> tuple[type, dict]:
     """Create a per-flow callback HTTP handler class with its own result dict.
 
     Returns ``(HandlerClass, result_dict)`` where *result_dict* is a mutable
-    dict that the handler writes ``auth_code`` and ``state`` into when the
-    OAuth redirect arrives.  Each call returns a fresh pair so concurrent
-    flows don't stomp on each other.
+    dict that the handler writes ``auth_code``, ``state``, ``iss`` and
+    ``error`` into when the OAuth redirect arrives on ``/callback``.  Each
+    call returns a fresh pair so concurrent flows don't stomp on each other.
+
+    Only ``GET /callback`` completes the flow: browser probes such as
+    ``/favicon.ico`` receive a 404 and cannot end the listener early or poison
+    the result. Error text is HTML-escaped before being reflected in the
+    response page.
     """
-    result: dict[str, Any] = {"auth_code": None, "state": None, "error": None}
+    result: dict[str, Any] = {
+        "auth_code": None,
+        "state": None,
+        "error": None,
+        "iss": None,
+    }
 
     class _Handler(BaseHTTPRequestHandler):
+        def _send_html(self, status: int, body: str) -> None:
+            payload = body.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
         def do_GET(self) -> None:  # noqa: N802
-            params = parse_qs(urlparse(self.path).query)
+            parsed = urlparse(self.path)
+            if parsed.path != "/callback":
+                payload = b"Not found"
+                self.send_response(404)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+
+            # A completed flow must not be overwritten by a late duplicate.
+            if result["auth_code"] is not None or result["error"] is not None:
+                self._send_html(
+                    200,
+                    "<html><body><h2>Authorization Already Received</h2>"
+                    "<p>You can close this tab and return to Intellect.</p>"
+                    "</body></html>",
+                )
+                return
+
+            params = parse_qs(parsed.query)
             code = params.get("code", [None])[0]
             state = params.get("state", [None])[0]
             error = params.get("error", [None])[0]
+            iss = params.get("iss", [None])[0]
 
             result["auth_code"] = code
             result["state"] = state
             result["error"] = error
+            result["iss"] = iss
 
-            body = (
-                "<html><body><h2>Authorization Successful</h2>"
-                "<p>You can close this tab and return to Intellect.</p></body></html>"
-            ) if code else (
-                "<html><body><h2>Authorization Failed</h2>"
-                f"<p>Error: {error or 'unknown'}</p></body></html>"
-            )
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(body.encode())
+            if code and not error:
+                body = (
+                    "<html><body><h2>Authorization Successful</h2>"
+                    "<p>You can close this tab and return to Intellect.</p>"
+                    "</body></html>"
+                )
+            else:
+                safe_error = html.escape(str(error or "unknown"))
+                body = (
+                    "<html><body><h2>Authorization Failed</h2>"
+                    f"<p>Error: {safe_error}</p></body></html>"
+                )
+            self._send_html(200, body)
 
         def log_message(self, fmt: str, *args: Any) -> None:
-            logger.debug("OAuth callback: %s", fmt % args)
+            # Never log the request line verbatim: it contains the
+            # authorization code/state/iss query parameters.
+            logger.debug("OAuth callback: HTTP request handled")
 
     return _Handler, result
 
@@ -399,12 +822,40 @@ def _make_callback_handler() -> tuple[type, dict]:
 # ---------------------------------------------------------------------------
 
 
-async def _redirect_handler(authorization_url: str) -> None:
+def _callback_port_for_url(
+    authorization_url: str, callback_port: int | None = None
+) -> int | None:
+    """Resolve the callback port for *authorization_url*.
+
+    Provider-bound handler partials pass ``callback_port`` explicitly. Direct
+    callers (legacy tests, older wiring) fall back to parsing ``redirect_uri``
+    from the authorization URL and finally to the legacy module global.
+    """
+    if callback_port is not None:
+        return callback_port
+    try:
+        params = parse_qs(urlparse(authorization_url).query)
+        redirect_uri = params.get("redirect_uri", [None])[0]
+        if redirect_uri:
+            parsed = urlparse(redirect_uri)
+            if parsed.port is not None:
+                return parsed.port
+    except (ValueError, TypeError):
+        pass
+    return _oauth_port
+
+
+async def _redirect_handler(
+    authorization_url: str, *, callback_port: int | None = None
+) -> None:
     """Show the authorization URL to the user.
 
     Opens the browser automatically when possible; always prints the URL
-    as a fallback for headless/SSH/gateway environments.
+    as a fallback for headless/SSH/gateway environments. ``callback_port`` is
+    bound per provider via ``functools.partial``; the legacy module global is
+    only a direct-call fallback.
     """
+    port = _callback_port_for_url(authorization_url, callback_port)
     msg = (
         f"\n  MCP OAuth: authorization required.\n"
         f"  Open this URL in your browser:\n\n"
@@ -418,10 +869,10 @@ async def _redirect_handler(authorization_url: str) -> None:
     # opened.  Two ways out: paste the redirect URL back (default fallback,
     # offered by _wait_for_callback on interactive TTYs), or set up an SSH
     # port forward so the redirect tunnels through.
-    if _oauth_port and (os.getenv("SSH_CLIENT") or os.getenv("SSH_TTY")):
+    if port and (os.getenv("SSH_CLIENT") or os.getenv("SSH_TTY")):
         print(
             f"  Remote session detected. After you authorize, the provider redirects to\n"
-            f"    http://127.0.0.1:{_oauth_port}/callback\n"
+            f"    http://127.0.0.1:{port}/callback\n"
             f"  which only the listener on THIS machine can receive. Two options:\n"
             f"\n"
             f"    1. Easiest — when your browser shows a connection error after\n"
@@ -430,7 +881,7 @@ async def _redirect_handler(authorization_url: str) -> None:
             f"       enough to complete the flow.\n"
             f"\n"
             f"    2. Or forward the port first in a separate terminal:\n"
-            f"         ssh -N -L {_oauth_port}:127.0.0.1:{_oauth_port} <user>@<this-host>\n"
+            f"         ssh -N -L {port}:127.0.0.1:{port} <user>@<this-host>\n"
             f"       then open the URL above and let it redirect normally.\n"
             f"\n"
             f"  See: https://intellect.ontoweb.cn/docs/guides/oauth-over-ssh\n",
@@ -450,16 +901,26 @@ async def _redirect_handler(authorization_url: str) -> None:
         print("  (Headless environment detected — open the URL manually.)\n", file=sys.stderr)
 
 
-async def _wait_for_callback() -> Any:
+def _callback_result_complete(result: dict) -> bool:
+    """True once the callback/paste path has produced a code or an error."""
+    return result.get("auth_code") is not None or result.get("error") is not None
+
+
+async def _wait_for_callback(*, callback_port: int | None = None) -> Any:
     """Wait for the OAuth callback to arrive on the local callback server.
 
     Returns the shape the installed SDK consumes: a ``(code, state)`` tuple on
     mcp 1.x, an ``AuthorizationCodeResult`` on 2.x (see
-    :func:`tools.mcp_compat.authorization_code_result`).
+    :func:`tools.mcp_compat.authorization_code_result`). ``iss`` (RFC 9207)
+    captured from the callback URL is forwarded for both the HTTP and paste
+    paths.
 
-    Uses the module-level ``_oauth_port`` which is set by ``build_oauth_auth``
-    before this is ever called.  Polls for the result without blocking the
-    event loop.
+    ``callback_port`` is bound per provider by ``_bind_provider_handlers``;
+    when omitted, the legacy module-level ``_oauth_port`` is used so direct
+    callers keep working. Polls for the result without blocking the event
+    loop while a background thread serves requests until the flow finishes,
+    errors, or the timeout elapses (a stray browser probe cannot end the
+    listener early).
 
     On an interactive TTY, races the HTTP listener against a stdin paste
     fallback so users without an SSH tunnel can copy the redirect URL (or
@@ -470,32 +931,46 @@ async def _wait_for_callback() -> Any:
     Raises:
         OAuthNonInteractiveError: If the callback times out (no user present
             to complete the browser auth).
+        OAuthCallbackBindError: If the local callback port cannot be bound
+            (distinct from a timeout).
         RuntimeError: If ``_oauth_port`` has not been set, which would indicate
             that ``build_oauth_auth`` was skipped — the asserting form below
-            was a silent bug when running Python with ``-O``/``-OO``.
+            was a silent failure when running Python with ``-O``/``-OO``.
     """
-    if _oauth_port is None:
+    port = callback_port if callback_port is not None else _oauth_port
+    if port is None:
         raise RuntimeError(
             "OAuth callback port not set — build_oauth_auth must be called "
             "before _wait_for_oauth_callback"
         )
 
-    # The callback server is already running (started in build_oauth_auth).
-    # We just need to poll for the result.
     handler_cls, result = _make_callback_handler()
 
-    # Start a temporary server on the known port
+    # Bind the local callback listener on the provider's own port.
     try:
-        server = HTTPServer(("127.0.0.1", _oauth_port), handler_cls)
-    except OSError:
-        # Port already in use — the server from build_oauth_auth is running.
-        # Fall back to polling the server started by build_oauth_auth.
-        raise OAuthNonInteractiveError(
-            "OAuth callback timed out — could not bind callback port. "
-            "Complete the authorization in a browser first, then retry."
-        )
+        server = HTTPServer(("127.0.0.1", int(port)), handler_cls)
+    except OSError as exc:
+        raise OAuthCallbackBindError(
+            f"OAuth callback bind error — could not bind callback port "
+            f"127.0.0.1:{port} for the local redirect listener: {exc}"
+        ) from exc
 
-    server_thread = threading.Thread(target=server.handle_request, daemon=True)
+    # Short per-request accept timeout lets the serving loop observe shutdown
+    # promptly without busy-spinning.
+    server.timeout = 0.1
+    stop_event = threading.Event()
+
+    def _serve_requests() -> None:
+        # Keep accepting requests until the flow completes/timeouts. A single
+        # handle_request() would let browser probes (favicon, etc.) end the
+        # listener and force a 300s timeout.
+        while not stop_event.is_set():
+            try:
+                server.handle_request()
+            except OSError:
+                break
+
+    server_thread = threading.Thread(target=_serve_requests, daemon=True)
     server_thread.start()
 
     # Optional paste-fallback thread: only on interactive TTYs. Reads one
@@ -521,12 +996,14 @@ async def _wait_for_callback() -> Any:
     elapsed = 0.0
     try:
         while elapsed < timeout:
-            if result["auth_code"] is not None or result["error"] is not None:
+            if _callback_result_complete(result):
                 break
             await asyncio.sleep(poll_interval)
             elapsed += poll_interval
     finally:
+        stop_event.set()
         server.server_close()
+        server_thread.join(timeout=0.3)
 
     if result["error"] == _USER_SKIPPED_SENTINEL:
         raise OAuthNonInteractiveError("user_skipped")
@@ -538,16 +1015,18 @@ async def _wait_for_callback() -> Any:
             "Ensure you completed the browser authorization flow."
         )
 
-    return mcp_compat.authorization_code_result(result["auth_code"], result["state"])
+    return mcp_compat.authorization_code_result(
+        result["auth_code"], result["state"], result.get("iss")
+    )
 
 
 def _paste_callback_reader(result: dict) -> None:
     """Read one line from stdin, parse it as an OAuth redirect, write to result.
 
     Accepts any of:
-      - Full redirect URL: ``http://127.0.0.1:37949/callback?code=...&state=...``
+      - Full redirect URL: ``http://127.0.0.1:37949/callback?code=...&state=...&iss=...``
       - The provider's own callback URL: ``https://mcp.example.com/callback?code=...&state=...``
-      - Just the query string: ``?code=...&state=...`` or ``code=...&state=...``
+      - Just the query string: ``?code=...&state=...&iss=...`` or ``code=...&state=...``
       - A skip token (``skip``, ``cancel``, ``s``, ``n``, ``no``, ``q``, ``quit``)
         — exits the OAuth flow cleanly without auth. Caller raises
         :class:`OAuthNonInteractiveError` so MCP connection setup treats this
@@ -567,7 +1046,7 @@ def _paste_callback_reader(result: dict) -> None:
         return
 
     # Skip if HTTP listener already won.
-    if result.get("auth_code") is not None or result.get("error") is not None:
+    if _callback_result_complete(result):
         return
 
     # Skip token: user explicitly opted out of authorization. Mark the
@@ -575,7 +1054,7 @@ def _paste_callback_reader(result: dict) -> None:
     # to OAuthNonInteractiveError (already handled by mcp_tool.py as a
     # non-fatal "skip this server and continue startup" path).
     if line.lower() in _SKIP_TOKENS:
-        if result.get("auth_code") is not None or result.get("error") is not None:
+        if _callback_result_complete(result):
             return
         result["error"] = _USER_SKIPPED_SENTINEL
         print(
@@ -606,6 +1085,7 @@ def _paste_callback_reader(result: dict) -> None:
     code = params.get("code", [None])[0]
     state = params.get("state", [None])[0]
     error = params.get("error", [None])[0]
+    iss = params.get("iss", [None])[0]
 
     if not code and not error:
         print(
@@ -615,12 +1095,13 @@ def _paste_callback_reader(result: dict) -> None:
         return
 
     # One more race-check before writing.
-    if result.get("auth_code") is not None or result.get("error") is not None:
+    if _callback_result_complete(result):
         return
 
     result["auth_code"] = code
     result["state"] = state
     result["error"] = error
+    result["iss"] = iss
     if code:
         print("  Got authorization code from paste — completing flow.", file=sys.stderr)
 
@@ -630,11 +1111,85 @@ def _paste_callback_reader(result: dict) -> None:
 # ---------------------------------------------------------------------------
 
 
-def remove_oauth_tokens(server_name: str) -> None:
-    """Delete stored OAuth tokens and client info for a server."""
+def remove_oauth_tokens(
+    server_name: str,
+    *,
+    expected_url: str | None = None,
+    other_server_names: Iterable[str] = (),
+) -> list[Path]:
+    """Delete stored OAuth token/client/meta files for a server.
+
+    Safe mode is enabled when ``expected_url`` and/or ``other_server_names``
+    are supplied (catalog ``uninstall`` / ``intellect mcp remove``):
+
+    - If another configured server maps to the same sanitized filename (for
+      example ``a.b`` and ``a_b`` both map to ``a_b.json``), nothing is
+      deleted: the shared files may hold that other server's credentials.
+    - When ``expected_url`` is given, a file explicitly bound to a different
+      URL is preserved; unbound legacy files and files bound to the removed
+      server's URL are deleted.
+
+    Calls without those arguments keep the legacy unconditional cleanup used
+    by forced re-authentication (``intellect mcp login``).
+
+    Returns the list of removed file paths.
+    """
+    safe_name = _safe_filename(server_name)
+    colliding = sorted(
+        {
+            str(other)
+            for other in other_server_names
+            if _safe_filename(str(other)) == safe_name
+        }
+    )
+    if colliding:
+        logger.warning(
+            "Refusing to delete MCP OAuth credentials for '%s': its credential "
+            "filename (%s.*) is shared with other configured server(s): %s. "
+            "Remove or rename those servers first.",
+            server_name,
+            safe_name,
+            ", ".join(colliding),
+        )
+        return []
+
     storage = intellectTokenStorage(server_name)
-    storage.remove()
-    logger.info("OAuth tokens removed for '%s'", server_name)
+    paths = (
+        storage._tokens_path(),
+        storage._client_info_path(),
+        storage._meta_path(),
+    )
+    normalized_expected = (
+        _normalize_server_url(expected_url) if expected_url else None
+    )
+    removed: list[Path] = []
+    for path in paths:
+        if not path.exists():
+            continue
+        if normalized_expected is not None:
+            data = _read_json(path)
+            if isinstance(data, dict):
+                stored_raw = data.get(_RESOURCE_FIELD)
+                stored_resource = (
+                    _normalize_server_url(str(stored_raw))
+                    if stored_raw is not None
+                    else None
+                )
+                if stored_resource and stored_resource != normalized_expected:
+                    logger.warning(
+                        "Preserving MCP OAuth file '%s' for '%s': it is bound "
+                        "to %s, not the removed server URL %s.",
+                        path.name,
+                        server_name,
+                        redact_server_url(stored_resource),
+                        redact_server_url(normalized_expected),
+                    )
+                    continue
+        path.unlink(missing_ok=True)
+        removed.append(path)
+    if removed:
+        logger.info("OAuth tokens removed for '%s'", server_name)
+    return removed
 
 
 # ---------------------------------------------------------------------------
@@ -653,18 +1208,35 @@ def _configure_callback_port(cfg: dict) -> int:
     helpers (and the manager) can read it from the same dict. Returns the
     resolved port.
 
-    NOTE: also sets the legacy module-level ``_oauth_port`` so existing
-    calls to ``_wait_for_callback`` keep working. The legacy global is
-    the root cause of issue #5344 (port collision on concurrent OAuth
-    flows); replacing it with a ContextVar is out of scope for this
-    consolidation PR.
+    NOTE: also updates the legacy module-level ``_oauth_port`` so direct
+    callers/tests that invoke ``_wait_for_callback()`` without a port keep
+    working. Providers do NOT rely on the global: both construction paths
+    pass this returned port into :func:`_bind_provider_handlers`, which binds
+    each provider's redirect/callback handlers to its own port (issue #5344 /
+    review P2-9).
     """
     global _oauth_port
     requested = int(cfg.get("redirect_port", 0))
     port = _find_free_port() if requested == 0 else requested
     cfg["_resolved_port"] = port
-    _oauth_port = port  # legacy consumer: _wait_for_callback reads this
+    _oauth_port = port  # legacy/direct-call fallback only
     return port
+
+
+def _bind_provider_handlers(
+    callback_port: int,
+) -> tuple[Callable[..., Any], Callable[..., Any]]:
+    """Return provider-bound ``(redirect_handler, callback_handler)`` closures.
+
+    Using ``functools.partial`` keeps each provider pinned to the callback
+    port that matches its ``redirect_uri``; building a second provider with a
+    different port no longer redirects the first provider's callback wait to
+    the global ``_oauth_port``.
+    """
+    return (
+        functools.partial(_redirect_handler, callback_port=callback_port),
+        functools.partial(_wait_for_callback, callback_port=callback_port),
+    )
 
 
 def _build_client_metadata(cfg: dict) -> "OAuthClientMetadata":
@@ -724,7 +1296,11 @@ def _maybe_preregister_client(
         info_dict["scope"] = cfg["scope"]
 
     client_info = OAuthClientInformationFull.model_validate(info_dict)
-    _write_json(storage._client_info_path(), client_info.model_dump(mode="json", exclude_none=True))
+    payload = client_info.model_dump(mode="json", exclude_none=True)
+    resource = getattr(storage, "server_url", None)
+    if isinstance(resource, str) and resource:
+        payload[_RESOURCE_FIELD] = resource
+    _write_json(storage._client_info_path(), payload)
     logger.debug("Pre-registered client_id=%s for '%s'", client_id, storage._server_name)
 
 
@@ -757,7 +1333,7 @@ def build_oauth_auth(
         return None
 
     cfg = dict(oauth_config or {})  # copy — we mutate _resolved_port
-    storage = intellectTokenStorage(server_name)
+    storage = intellectTokenStorage(server_name, server_url=server_url)
 
     if not _is_interactive() and not storage.has_cached_tokens():
         logger.warning(
@@ -768,9 +1344,10 @@ def build_oauth_auth(
             server_name,
         )
 
-    _configure_callback_port(cfg)
+    callback_port = _configure_callback_port(cfg)
     client_metadata = _build_client_metadata(cfg)
     _maybe_preregister_client(storage, cfg, client_metadata)
+    redirect_handler, callback_handler = _bind_provider_handlers(callback_port)
 
     return OAuthClientProvider(
         **mcp_compat.supported_kwargs(
@@ -779,8 +1356,8 @@ def build_oauth_auth(
                 "server_url": server_url,
                 "client_metadata": client_metadata,
                 "storage": storage,
-                "redirect_handler": _redirect_handler,
-                "callback_handler": _wait_for_callback,
+                "redirect_handler": redirect_handler,
+                "callback_handler": callback_handler,
                 # mcp 1.x accepted a flow timeout here; 2.x dropped the
                 # parameter (the flow is bounded by callback_handler's own
                 # timeout), so supported_kwargs trims it on v2.

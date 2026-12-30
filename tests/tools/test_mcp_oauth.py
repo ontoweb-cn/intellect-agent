@@ -2,10 +2,12 @@
 
 import json
 import os
+import socket
 import stat
 import sys
 from io import BytesIO
 from unittest.mock import patch, MagicMock
+from urllib.parse import urlparse
 
 import pytest
 
@@ -358,10 +360,13 @@ class TestCallbackHandlerIsolation:
     def test_handler_writes_to_own_result(self):
         HandlerClass, result = _make_callback_handler()
         assert result["auth_code"] is None
+        assert result["iss"] is None
 
         # Simulate a GET request
         handler = HandlerClass.__new__(HandlerClass)
-        handler.path = "/callback?code=test123&state=mystate"
+        handler.path = (
+            "/callback?code=test123&state=mystate&iss=https%3A%2F%2Fissuer.example"
+        )
         handler.wfile = BytesIO()
         handler.send_response = MagicMock()
         handler.send_header = MagicMock()
@@ -370,6 +375,7 @@ class TestCallbackHandlerIsolation:
 
         assert result["auth_code"] == "test123"
         assert result["state"] == "mystate"
+        assert result["iss"] == "https://issuer.example"
 
     def test_handler_captures_error(self):
         HandlerClass, result = _make_callback_handler()
@@ -384,6 +390,64 @@ class TestCallbackHandlerIsolation:
 
         assert result["auth_code"] is None
         assert result["error"] == "access_denied"
+
+    def test_error_html_is_escaped(self):
+        HandlerClass, result = _make_callback_handler()
+
+        handler = HandlerClass.__new__(HandlerClass)
+        handler.path = (
+            "/callback?error=%3Cscript%3Ealert(1)%3C%2Fscript%3E"
+        )
+        handler.wfile = BytesIO()
+        handler.send_response = MagicMock()
+        handler.send_header = MagicMock()
+        handler.end_headers = MagicMock()
+        handler.do_GET()
+
+        body = handler.wfile.getvalue().decode("utf-8")
+        assert result["error"] == "<script>alert(1)</script>"
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in body
+        assert "<script>alert(1)</script>" not in body
+
+    def test_handler_ignores_non_callback_path(self):
+        HandlerClass, result = _make_callback_handler()
+
+        handler = HandlerClass.__new__(HandlerClass)
+        handler.path = "/favicon.ico?code=evil&state=evil"
+        handler.wfile = BytesIO()
+        handler.send_response = MagicMock()
+        handler.send_header = MagicMock()
+        handler.end_headers = MagicMock()
+        handler.do_GET()
+
+        handler.send_response.assert_called_with(404)
+        assert result == {
+            "auth_code": None,
+            "state": None,
+            "error": None,
+            "iss": None,
+        }
+
+    def test_late_callback_does_not_overwrite_completed_result(self):
+        HandlerClass, result = _make_callback_handler()
+
+        def _call(path):
+            handler = HandlerClass.__new__(HandlerClass)
+            handler.path = path
+            handler.wfile = BytesIO()
+            handler.send_response = MagicMock()
+            handler.send_header = MagicMock()
+            handler.end_headers = MagicMock()
+            handler.do_GET()
+            return handler
+
+        _call("/callback?code=first&state=s1&iss=https%3A%2F%2Fissuer.example")
+        second = _call("/callback?code=second&state=s2")
+
+        assert result["auth_code"] == "first"
+        assert result["state"] == "s1"
+        assert result["iss"] == "https://issuer.example"
+        second.send_response.assert_called_with(200)
 
 
 # ---------------------------------------------------------------------------
@@ -517,6 +581,7 @@ class TestBuildOAuthAuthNonInteractive:
         (d / "atlassian.json").write_text(json.dumps({
             "access_token": "cached",
             "token_type": "Bearer",
+            "intellect_resource": "https://mcp.atlassian.com/v1/mcp",
         }))
 
         import logging
@@ -626,7 +691,7 @@ class TestPasteCallbackReader:
     """_paste_callback_reader parses redirect URLs / query strings from stdin."""
 
     def _empty_result(self):
-        return {"auth_code": None, "state": None, "error": None}
+        return {"auth_code": None, "state": None, "error": None, "iss": None}
 
     def test_parses_full_local_redirect_url(self, monkeypatch):
         result = self._empty_result()
@@ -647,6 +712,29 @@ class TestPasteCallbackReader:
         _paste_callback_reader(result)
         assert result["auth_code"] == "deadbeef"
         assert result["state"] == "eyJ0ZXN0Ijoi"
+        assert result["iss"] is None
+
+    def test_parses_iss_parameter(self, monkeypatch):
+        """RFC 9207 iss from a pasted redirect URL must reach the SDK result."""
+        result = self._empty_result()
+        url = (
+            "http://127.0.0.1:37949/callback?code=abc&state=xyz"
+            "&iss=https%3A%2F%2Fauth.example.com"
+        )
+        monkeypatch.setattr("sys.stdin", MagicMock(readline=lambda: url + "\n"))
+        _paste_callback_reader(result)
+        assert result["auth_code"] == "abc"
+        assert result["state"] == "xyz"
+        assert result["iss"] == "https://auth.example.com"
+
+    def test_parses_iss_from_bare_query(self, monkeypatch):
+        result = self._empty_result()
+        monkeypatch.setattr(
+            "sys.stdin",
+            MagicMock(readline=lambda: "code=c&state=s&iss=https://issuer.example\n"),
+        )
+        _paste_callback_reader(result)
+        assert result["iss"] == "https://issuer.example"
 
     def test_parses_bare_query_string(self, monkeypatch):
         result = self._empty_result()
@@ -759,7 +847,7 @@ class TestPasteCallbackSkipToken:
     """User can type `skip` (or similar) at the paste prompt to bail out."""
 
     def _empty_result(self):
-        return {"auth_code": None, "state": None, "error": None}
+        return {"auth_code": None, "state": None, "error": None, "iss": None}
 
     @pytest.mark.parametrize("token", ["skip", "SKIP", "Skip", "cancel", "s", "n", "no", "q", "quit"])
     def test_skip_tokens_set_sentinel(self, monkeypatch, token):
@@ -828,3 +916,213 @@ class TestWaitForCallbackSkipIntegration:
                 asyncio.run(_wait_for_callback())
         err = capsys.readouterr().err
         assert "skip" in err.lower()
+
+
+def _http_get(port: int, path: str, timeout: float = 5.0):
+    """Issue a real loopback HTTP GET (used by production callback tests)."""
+    import http.client
+
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        conn.request("GET", path)
+        resp = conn.getresponse()
+        body = resp.read().decode("utf-8", "replace")
+        return resp.status, body
+    finally:
+        conn.close()
+
+
+class TestProductionCallbackListener:
+    """Production _wait_for_callback + _make_callback_handler over real HTTP."""
+
+    @pytest.mark.asyncio
+    async def test_wait_for_callback_serves_loop_and_forwards_iss(
+        self, monkeypatch
+    ):
+        import tools.mcp_oauth as mod
+        from tools import mcp_compat
+
+        monkeypatch.setattr(mod, "_is_interactive", lambda: False)
+        port = _find_free_port()
+
+        async def scenario():
+            task = asyncio.create_task(
+                mod._wait_for_callback(callback_port=port)
+            )
+            try:
+                await asyncio.sleep(0.05)
+
+                def deliver():
+                    # A browser probe must not end the listener or fill result.
+                    status1, _ = _http_get(port, "/favicon.ico")
+                    status2, body = _http_get(
+                        port,
+                        "/callback?code=c1&state=s1&iss=https%3A%2F%2Fissuer.example",
+                    )
+                    return status1, status2, body
+
+                status1, status2, body = await asyncio.to_thread(deliver)
+                assert status1 == 404
+                assert status2 == 200
+                assert "Authorization Successful" in body
+                return await asyncio.wait_for(task, timeout=10.0)
+            finally:
+                if not task.done():
+                    task.cancel()
+
+        result = await scenario()
+        if mcp_compat.is_v2():
+            assert result.code == "c1"
+            assert result.state == "s1"
+            assert result.iss == "https://issuer.example"
+        else:  # pragma: no cover — mcp 1.x shape
+            assert result == ("c1", "s1")
+
+    def test_bind_error_is_distinct_from_timeout(self, monkeypatch):
+        import tools.mcp_oauth as mod
+
+        monkeypatch.setattr(mod, "_is_interactive", lambda: False)
+        blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        blocker.bind(("127.0.0.1", 0))
+        blocker.listen(1)
+        port = blocker.getsockname()[1]
+        try:
+            with pytest.raises(mod.OAuthCallbackBindError) as excinfo:
+                asyncio.run(mod._wait_for_callback(callback_port=port))
+        finally:
+            blocker.close()
+        message = str(excinfo.value)
+        assert "could not bind callback port" in message
+        assert "timed out" not in message
+        assert isinstance(excinfo.value, OAuthNonInteractiveError)
+
+
+class TestPerProviderCallbackPort:
+    """Review P2-9: multiple providers must not share one global callback port."""
+
+    @staticmethod
+    def _bound_ports(provider):
+        uri = str(provider.context.client_metadata.redirect_uris[0])
+        return (
+            urlparse(uri).port,
+            provider.context.callback_handler.keywords.get("callback_port"),
+            provider.context.redirect_handler.keywords.get("callback_port"),
+        )
+
+    def _two_distinct_ports(self):
+        port_a = _find_free_port()
+        port_b = _find_free_port()
+        while port_b == port_a:
+            port_b = _find_free_port()
+        return port_a, port_b
+
+    def test_build_oauth_auth_binds_each_provider_to_its_own_port(
+        self, tmp_path, monkeypatch
+    ):
+        import tools.mcp_oauth as mod
+
+        monkeypatch.setenv("INTELLECT_HOME", str(tmp_path))
+        monkeypatch.setattr(mod, "_is_interactive", lambda: True)
+        port_a, port_b = self._two_distinct_ports()
+
+        provider_a = build_oauth_auth(
+            "alpha", "https://a.example.com/mcp", {"redirect_port": port_a}
+        )
+        provider_b = build_oauth_auth(
+            "beta", "https://b.example.com/mcp", {"redirect_port": port_b}
+        )
+        assert provider_a is not None and provider_b is not None
+
+        assert self._bound_ports(provider_a) == (port_a, port_a, port_a)
+        assert self._bound_ports(provider_b) == (port_b, port_b, port_b)
+        # Building beta updates only the legacy global, not alpha's handlers.
+        assert mod._oauth_port == port_b
+        assert provider_a.context.callback_handler.keywords["callback_port"] == port_a
+
+    def test_manager_build_provider_binds_each_provider_to_its_own_port(
+        self, tmp_path, monkeypatch
+    ):
+        import tools.mcp_oauth as mod
+        from tools.mcp_oauth_manager import MCPOAuthManager, reset_manager_for_tests
+
+        reset_manager_for_tests()
+        monkeypatch.setenv("INTELLECT_HOME", str(tmp_path))
+        port_a, port_b = self._two_distinct_ports()
+        mgr = MCPOAuthManager()
+
+        provider_a = mgr.get_or_build_provider(
+            "alpha", "https://a.example.com/mcp", {"redirect_port": port_a}
+        )
+        provider_b = mgr.get_or_build_provider(
+            "beta", "https://b.example.com/mcp", {"redirect_port": port_b}
+        )
+        assert provider_a is not None and provider_b is not None
+
+        assert self._bound_ports(provider_a) == (port_a, port_a, port_a)
+        assert self._bound_ports(provider_b) == (port_b, port_b, port_b)
+        assert mod._oauth_port == port_b
+        assert provider_a.context.callback_handler.keywords["callback_port"] == port_a
+
+    def test_concurrent_waiters_use_their_own_bound_ports(
+        self, monkeypatch
+    ):
+        """With the legacy global pointing at provider B, provider A's waiter
+        still listens on A's port and does not receive B's callback."""
+        import tools.mcp_oauth as mod
+        from tools import mcp_compat
+
+        monkeypatch.setattr(mod, "_is_interactive", lambda: False)
+        port_a, port_b = self._two_distinct_ports()
+        mod._oauth_port = port_b  # simulate beta built after alpha
+
+        async def scenario():
+            task_a = asyncio.create_task(
+                mod._wait_for_callback(callback_port=port_a)
+            )
+            task_b = asyncio.create_task(
+                mod._wait_for_callback(callback_port=port_b)
+            )
+            try:
+                await asyncio.sleep(0.05)
+
+                def deliver(port, code):
+                    status, _ = _http_get(
+                        port,
+                        f"/callback?code={code}&state=s&iss=https%3A%2F%2Fissuer.example",
+                    )
+                    assert status == 200
+
+                await asyncio.to_thread(deliver, port_b, "code_b")
+                await asyncio.to_thread(deliver, port_a, "code_a")
+                return await asyncio.wait_for(
+                    asyncio.gather(task_a, task_b), timeout=10.0
+                )
+            finally:
+                for task in (task_a, task_b):
+                    if not task.done():
+                        task.cancel()
+
+        result_a, result_b = asyncio.run(scenario())
+        if mcp_compat.is_v2():
+            assert result_a.code == "code_a"
+            assert result_b.code == "code_b"
+        else:  # pragma: no cover — mcp 1.x shape
+            assert result_a == ("code_a", "s")
+            assert result_b == ("code_b", "s")
+
+    def test_redirect_handler_ssh_hint_uses_bound_port(self, monkeypatch, capsys):
+        import tools.mcp_oauth as mod
+
+        monkeypatch.setattr(mod, "_oauth_port", 49200)
+        monkeypatch.setenv("SSH_CLIENT", "1.2.3.4 1234 22")
+        monkeypatch.delenv("SSH_TTY", raising=False)
+        monkeypatch.setattr(mod, "_can_open_browser", lambda: False)
+
+        asyncio.run(
+            _redirect_handler(
+                "https://example.com/auth", callback_port=41111
+            )
+        )
+        err = capsys.readouterr().err
+        assert "41111" in err
+        assert "49200" not in err

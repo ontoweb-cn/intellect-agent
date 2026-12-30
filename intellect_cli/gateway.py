@@ -1,12 +1,14 @@
 """
 Gateway subcommand for intellect CLI.
 
-Handles: intellect gateway [run|start|stop|restart|status|install|uninstall|setup]
+Handles: intellect gateway [run|start|stop|restart|status|drain|drain-cancel|install|uninstall|setup]
 """
 
 import asyncio
+import json
 import logging
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -5186,6 +5188,1101 @@ def _dispatch_all_via_service_manager_if_s6(action: str) -> bool:
     return True
 
 
+def _drain_home(home: Path | None = None) -> Path:
+    return Path(home) if home is not None else Path(get_intellect_home())
+
+
+def _drain_socket_path(home: Path | None = None) -> Path:
+    from gateway.control_socket import CONTROL_SOCKET_NAME
+
+    return _drain_home(home) / CONTROL_SOCKET_NAME
+
+
+def _valid_control_response(resp) -> bool:
+    return isinstance(resp, dict) and isinstance(resp.get("ok"), bool)
+
+
+_DRAIN_ANSI_ESCAPE_RE = re.compile(
+    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])"
+)
+_DRAIN_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_DRAIN_PRINCIPAL_MAX_CHARS = 128
+_DRAIN_REASON_MAX_CHARS = 256
+_DRAIN_TIMESTAMP_MAX_CHARS = 64
+
+
+def _sanitize_drain_text(value, *, max_chars: int = 128) -> str:
+    """Strip terminal escapes/control characters and bound marker text.
+
+    Marker payloads can be written by local tools or arrive via a synced
+    profile. ``gateway status`` and drain CLI output print them on a terminal,
+    so untrusted fields (principal/reason/timestamps) must never carry ANSI
+    escape sequences, newlines, or unbounded content.
+    """
+    if not isinstance(value, str) or not value:
+        return ""
+    text = _DRAIN_ANSI_ESCAPE_RE.sub("", value)
+    text = _DRAIN_CONTROL_CHARS_RE.sub(" ", text)
+    text = "".join(ch if ch.isprintable() else " " for ch in text)
+    text = " ".join(text.split())
+    if max_chars > 0 and len(text) > max_chars:
+        if max_chars <= 1:
+            text = text[:max_chars]
+        else:
+            text = text[: max_chars - 1] + "…"
+    return text
+
+
+def _control_rejected_parameters(resp, names: tuple[str, ...]) -> bool:
+    """True when an older control socket rejected new optional parameters.
+
+    ``intellect update`` imports the new CLI tree after git-pull while the
+    running gateway may still be the previous release. Older sockets reject
+    unknown drain parameters ("unexpected ... parameter(s)") before touching
+    the marker. Treat that as "socket verb unavailable" so the caller can
+    apply the same conditional request directly to the marker instead.
+    """
+    if not isinstance(resp, dict) or resp.get("ok") is not False:
+        return False
+    error = resp.get("error")
+    if not isinstance(error, str):
+        return False
+    lowered = error.lower()
+    if "unexpected" not in lowered and "unknown" not in lowered:
+        return False
+    return any(name in error for name in names)
+
+
+def request_gateway_drain(
+    *,
+    principal: str = "cli",
+    reason: str = "",
+    home: Path | None = None,
+    timeout: float = 2.0,
+    use_socket: bool = True,
+    owner_pid: int | None = None,
+    owner_start_time: int | None = None,
+    only_if_inactive: bool = False,
+) -> dict:
+    """Ask a gateway to refuse new turns (external drain), idempotently.
+
+    Prefers the home's control socket (``drain-request``); when no live
+    socket answers, falls back to writing the home-scoped drain marker.
+    Returns the canonical response augmented with ``via``
+    (``"control-socket"`` or ``"marker-fallback"``) and ``socket_available``.
+
+    ``only_if_inactive`` asks for a conditional create: when another active
+    drain already exists it is left untouched and the response reports
+    ``already_draining=True`` (with the existing marker's metadata). Used by
+    the updater so concurrent user/updater drains cannot overwrite each other.
+    Never raises.
+    """
+    from gateway.drain_control import (
+        DRAIN_REQUEST_VERB,
+        DrainControl,
+        parse_drain_owner,
+        parse_drain_principal,
+        parse_drain_reason,
+    )
+
+    try:
+        principal = parse_drain_principal(principal, default="cli")
+        reason = parse_drain_reason(reason)
+        owner_pid, owner_start_time = parse_drain_owner(
+            owner_pid, owner_start_time
+        )
+    except ValueError as exc:
+        return {
+            "ok": False,
+            "action": "drain",
+            "error": str(exc),
+            "via": None,
+            "socket_available": False,
+        }
+    if not isinstance(only_if_inactive, bool):
+        return {
+            "ok": False,
+            "action": "drain",
+            "error": "only_if_inactive must be a boolean",
+            "via": None,
+            "socket_available": False,
+        }
+
+    home_path = _drain_home(home)
+    if use_socket:
+        try:
+            from gateway.control_socket import query_control_socket
+
+            params = {"principal": principal, "reason": reason}
+            if owner_pid is not None:
+                params["owner_pid"] = owner_pid
+                if owner_start_time is not None:
+                    params["owner_start_time"] = owner_start_time
+            if only_if_inactive:
+                params["only_if_inactive"] = True
+            resp = query_control_socket(
+                DRAIN_REQUEST_VERB,
+                timeout=timeout,
+                path=_drain_socket_path(home_path),
+                params=params,
+            )
+        except Exception as exc:
+            logger.debug("drain-request control socket call failed: %s", exc)
+            resp = None
+        if _valid_control_response(resp):
+            if only_if_inactive and _control_rejected_parameters(
+                resp, ("only_if_inactive",)
+            ):
+                logger.debug(
+                    "drain-request control socket does not support "
+                    "only_if_inactive; applying conditional request to marker"
+                )
+            else:
+                result = dict(resp)
+                result["via"] = "control-socket"
+                result["socket_available"] = True
+                return result
+
+    try:
+        request_kwargs: dict = {"principal": principal, "reason": reason}
+        if owner_pid is not None:
+            request_kwargs["owner_pid"] = owner_pid
+            request_kwargs["owner_start_time"] = owner_start_time
+        if only_if_inactive:
+            request_kwargs["only_if_inactive"] = True
+        result = dict(DrainControl(home=home_path).request(**request_kwargs))
+    except Exception as exc:
+        logger.debug("drain marker fallback failed: %s", exc)
+        result = {"ok": False, "action": "drain", "error": str(exc)}
+    result["via"] = "marker-fallback"
+    result["socket_available"] = False
+    return result
+
+
+def cancel_gateway_drain(
+    *,
+    principal: str = "cli",
+    home: Path | None = None,
+    timeout: float = 2.0,
+    use_socket: bool = True,
+    expected_requested_at: str | None = None,
+    expected_owner_pid: int | None = None,
+) -> dict:
+    """Cancel an external drain, preferring the live control socket.
+
+    Falls back to clearing the home-scoped marker when no socket answers.
+    ``expected_requested_at`` / ``expected_owner_pid`` make the removal
+    conditional: if the marker was superseded in the meantime it is preserved
+    and the response reports ``removed=False, superseded=True``. Callers that
+    pass neither keep the unconditional legacy semantics.
+    Never raises.
+    """
+    from gateway.drain_control import (
+        DRAIN_CANCEL_VERB,
+        DrainControl,
+        parse_drain_principal,
+    )
+
+    try:
+        principal = parse_drain_principal(principal, default="cli")
+    except ValueError as exc:
+        return {
+            "ok": False,
+            "action": "cancel",
+            "error": str(exc),
+            "via": None,
+            "socket_available": False,
+        }
+    if expected_requested_at is not None:
+        if (
+            not isinstance(expected_requested_at, str)
+            or not expected_requested_at.strip()
+            or len(expected_requested_at) > _DRAIN_TIMESTAMP_MAX_CHARS
+            or not expected_requested_at.isprintable()
+        ):
+            return {
+                "ok": False,
+                "action": "cancel",
+                "error": (
+                    "expected_requested_at must be a non-empty printable string "
+                    f"of at most {_DRAIN_TIMESTAMP_MAX_CHARS} characters"
+                ),
+                "via": None,
+                "socket_available": False,
+            }
+    if expected_owner_pid is not None:
+        if (
+            isinstance(expected_owner_pid, bool)
+            or not isinstance(expected_owner_pid, int)
+            or expected_owner_pid <= 0
+            or expected_owner_pid > 2**31 - 1
+        ):
+            return {
+                "ok": False,
+                "action": "cancel",
+                "error": "expected_owner_pid must be a positive 32-bit integer",
+                "via": None,
+                "socket_available": False,
+            }
+
+    home_path = _drain_home(home)
+    if use_socket:
+        try:
+            from gateway.control_socket import query_control_socket
+
+            params: dict = {"principal": principal}
+            if expected_requested_at is not None:
+                params["expected_requested_at"] = expected_requested_at
+            if expected_owner_pid is not None:
+                params["expected_owner_pid"] = expected_owner_pid
+            resp = query_control_socket(
+                DRAIN_CANCEL_VERB,
+                timeout=timeout,
+                path=_drain_socket_path(home_path),
+                params=params,
+            )
+        except Exception as exc:
+            logger.debug("drain-cancel control socket call failed: %s", exc)
+            resp = None
+        if _valid_control_response(resp):
+            if (
+                expected_requested_at is not None or expected_owner_pid is not None
+            ) and _control_rejected_parameters(
+                resp, ("expected_requested_at", "expected_owner_pid")
+            ):
+                logger.debug(
+                    "drain-cancel control socket does not support expected_* "
+                    "parameters; applying conditional cancel to marker"
+                )
+            else:
+                result = dict(resp)
+                result["via"] = "control-socket"
+                result["socket_available"] = True
+                return result
+
+    try:
+        cancel_kwargs: dict = {"principal": principal}
+        if expected_requested_at is not None:
+            cancel_kwargs["expected_requested_at"] = expected_requested_at
+        if expected_owner_pid is not None:
+            cancel_kwargs["expected_owner_pid"] = expected_owner_pid
+        result = dict(DrainControl(home=home_path).cancel(**cancel_kwargs))
+    except Exception as exc:
+        logger.debug("drain marker fallback failed: %s", exc)
+        result = {"ok": False, "action": "cancel", "error": str(exc)}
+    result["via"] = "marker-fallback"
+    result["socket_available"] = False
+    return result
+
+
+def gateway_drain_status(
+    *, home: Path | None = None, timeout: float = 1.0
+) -> dict:
+    """Aggregate external-drain state from the home marker and live socket.
+
+    A damaged/unreadable marker must never crash ``gateway status``. Core
+    marker reads are already fail-safe; as a second line of defence any
+    unexpected exception is returned as an ``error`` structure, treating an
+    existing marker file conservatively as active.
+    """
+    from gateway.drain_control import drain_request_path, drain_status
+
+    home_path = _drain_home(home)
+    local_error: str | None = None
+    try:
+        local = drain_status(home=home_path)
+        if not isinstance(local, dict):
+            raise TypeError("drain_status returned a non-dict result")
+    except Exception as exc:
+        local_error = str(exc) or exc.__class__.__name__
+        logger.debug("drain marker status failed: %s", exc)
+        marker_present = None
+        try:
+            marker_present = drain_request_path(home=home_path).exists()
+        except Exception:
+            marker_present = None
+        local = {
+            "draining": False,
+            "drain_requested": False,
+            "marker_present": marker_present,
+            "error": local_error,
+        }
+    socket_status = None
+    try:
+        from gateway.control_socket import query_control_socket
+
+        resp = query_control_socket(
+            "status",
+            timeout=timeout,
+            path=_drain_socket_path(home_path),
+        )
+    except Exception as exc:
+        logger.debug("drain status control socket call failed: %s", exc)
+        resp = None
+    if _valid_control_response(resp):
+        socket_status = resp
+
+    local_active = bool(local.get("draining"))
+    marker_error_active = bool(local_error and local.get("marker_present"))
+    socket_requested = bool(
+        isinstance(socket_status, dict) and socket_status.get("drain_requested")
+    )
+    if socket_requested:
+        source = "control-socket"
+    elif local_active or marker_error_active:
+        source = "marker"
+    else:
+        source = None
+    marker_error = local.get("marker_error") if isinstance(local, dict) else None
+    if not isinstance(marker_error, str) or not marker_error:
+        marker_error = local_error
+    result = {
+        "active": bool(local_active or socket_requested or marker_error_active),
+        "source": source,
+        "local": local,
+        "socket_status": socket_status,
+        "socket_available": socket_status is not None,
+        "marker_error": marker_error,
+    }
+    if local_error:
+        result["error"] = f"drain marker status failed: {local_error}"
+    elif isinstance(marker_error, str) and marker_error:
+        result["error"] = f"drain marker unreadable: {marker_error}"
+    return result
+
+
+def _drain_detail_lines(state: dict, *, indent: str = "  ") -> list[str]:
+    lines: list[str] = []
+    if not isinstance(state, dict):
+        return lines
+    principal = _sanitize_drain_text(
+        state.get("principal"), max_chars=_DRAIN_PRINCIPAL_MAX_CHARS
+    )
+    reason = _sanitize_drain_text(
+        state.get("reason"), max_chars=_DRAIN_REASON_MAX_CHARS
+    )
+    requested_at = _sanitize_drain_text(
+        state.get("requested_at"), max_chars=_DRAIN_TIMESTAMP_MAX_CHARS
+    )
+    expires_at = _sanitize_drain_text(
+        state.get("expires_at"), max_chars=_DRAIN_TIMESTAMP_MAX_CHARS
+    )
+    owner_pid = state.get("owner_pid")
+    if principal:
+        lines.append(f"{indent}Principal: {principal}")
+    if reason:
+        lines.append(f"{indent}Reason: {reason}")
+    if (
+        isinstance(owner_pid, int)
+        and not isinstance(owner_pid, bool)
+        and owner_pid > 0
+        and state.get("owner_alive") is not False
+    ):
+        lines.append(f"{indent}Owner PID: {owner_pid}")
+    if requested_at:
+        lines.append(f"{indent}Requested: {requested_at}")
+    if expires_at:
+        lines.append(f"{indent}Expires: {expires_at}")
+    return lines
+
+
+def _external_drain_status_lines(info: dict) -> list[str]:
+    """Render external-drain state for ``gateway status`` (empty when inactive)."""
+    if not isinstance(info, dict) or not info.get("active"):
+        return []
+    local = info.get("local") if isinstance(info.get("local"), dict) else {}
+    socket_status = (
+        info.get("socket_status")
+        if isinstance(info.get("socket_status"), dict)
+        else {}
+    )
+    socket_drain = (
+        socket_status.get("drain")
+        if isinstance(socket_status.get("drain"), dict)
+        else {}
+    )
+    source_label = (
+        "control socket" if info.get("source") == "control-socket" else "drain marker"
+    )
+    lines = [f"⏳ External drain active (source: {source_label})"]
+    profiles = socket_drain.get("profiles")
+    if isinstance(profiles, dict) and profiles:
+        for name, state in sorted(profiles.items(), key=lambda item: str(item[0])):
+            if not isinstance(state, dict) or not state.get("draining"):
+                continue
+            safe_name = _sanitize_drain_text(str(name), max_chars=64) or "?"
+            lines.append(f"  • {safe_name}:")
+            lines.extend(_drain_detail_lines(state, indent="    "))
+        error = info.get("error")
+        if isinstance(error, str) and error.strip():
+            lines.append(
+                f"  ⚠ {_sanitize_drain_text(error, max_chars=200)}"
+            )
+        return lines
+    detail_state = (
+        socket_drain
+        if any(
+            socket_drain.get(key)
+            for key in ("principal", "reason", "requested_at")
+        )
+        else local
+    )
+    lines.extend(_drain_detail_lines(detail_state))
+    error = info.get("error")
+    if isinstance(error, str) and error.strip():
+        lines.append(f"  ⚠ {_sanitize_drain_text(error, max_chars=200)}")
+    return lines
+
+
+def _print_external_drain_status() -> None:
+    try:
+        info = gateway_drain_status()
+    except Exception as exc:
+        logger.debug("gateway drain status lookup failed: %s", exc)
+        return
+    if not isinstance(info, dict):
+        return
+    lines = _external_drain_status_lines(info)
+    if lines:
+        print()
+        print("External drain:")
+        for line in lines:
+            print(f"  {line}")
+    elif isinstance(info.get("error"), str) and info["error"].strip():
+        print_warning(
+            "Could not read external drain status: "
+            + _sanitize_drain_text(info["error"], max_chars=200)
+        )
+    socket_status = (
+        info.get("socket_status")
+        if isinstance(info.get("socket_status"), dict)
+        else {}
+    )
+    active_background = socket_status.get("active_background_tasks")
+    if isinstance(active_background, int) and not isinstance(
+        active_background, bool
+    ):
+        print()
+        print(f"Active background tasks: {active_background}")
+
+
+def _print_drain_json(result: dict) -> None:
+    print(
+        json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True, default=str)
+    )
+
+
+def _run_gateway_drain_cli(args) -> int:
+    json_output = bool(getattr(args, "json_output", False))
+    principal = getattr(args, "principal", None) or "cli"
+    reason = getattr(args, "reason", "") or ""
+    result = request_gateway_drain(principal=principal, reason=reason)
+    if not isinstance(result, dict):
+        result = {
+            "ok": False,
+            "action": "drain",
+            "error": "invalid drain response",
+        }
+    ok = bool(result.get("ok"))
+    draining = result.get("draining") is True
+    if json_output:
+        if ok and draining:
+            _print_drain_json(result)
+            return 0
+        payload = dict(result)
+        if not ok:
+            if not isinstance(payload.get("error"), str) or not payload["error"]:
+                payload["error"] = "unknown error"
+        elif not isinstance(payload.get("error"), str) or not payload["error"]:
+            payload["error"] = (
+                "drain request was acknowledged but no active drain is in "
+                "effect (draining=false)"
+            )
+        _print_drain_json(payload)
+        return 1
+    if not ok:
+        error = result.get("error")
+        error_text = (
+            _sanitize_drain_text(error, max_chars=200)
+            if isinstance(error, str) and error
+            else "unknown error"
+        )
+        print_error(f"Drain request failed: {error_text}")
+        return 1
+    if not draining:
+        error = result.get("error")
+        if isinstance(error, str) and error:
+            print_error(
+                "Drain request failed: "
+                + _sanitize_drain_text(error, max_chars=200)
+            )
+        else:
+            print_error(
+                "Drain request failed: the gateway acknowledged the request "
+                "but no active drain is in effect (draining=false)."
+            )
+        return 1
+    effective_principal = (
+        _sanitize_drain_text(
+            result.get("principal"), max_chars=_DRAIN_PRINCIPAL_MAX_CHARS
+        )
+        or _sanitize_drain_text(principal, max_chars=_DRAIN_PRINCIPAL_MAX_CHARS)
+        or "cli"
+    )
+    effective_reason = _sanitize_drain_text(
+        result.get("reason"), max_chars=_DRAIN_REASON_MAX_CHARS
+    )
+    if result.get("via") == "marker-fallback":
+        print_warning(
+            "No live gateway control socket answered — wrote the home drain "
+            "marker instead of talking to a gateway."
+        )
+        try:
+            from gateway.drain_control import drain_request_path
+
+            marker_path = drain_request_path(home=_drain_home())
+        except Exception:
+            marker_path = None
+        if marker_path is not None:
+            print(f"  Marker: {marker_path}")
+        print(
+            "  No gateway may be running for this profile, or it predates "
+            "external drain support."
+        )
+        print(
+            "  A running gateway with drain support picks the marker up via "
+            "its watcher; otherwise it applies on next start."
+        )
+    elif result.get("already_draining"):
+        print_warning(
+            "Gateway was already draining; drain request refreshed "
+            f"(principal: {effective_principal})"
+        )
+    else:
+        print_success(
+            f"Gateway drain requested (principal: {effective_principal})"
+        )
+        print(
+            "  New turns are refused; in-flight turns continue. "
+            "Cancel with: intellect gateway drain-cancel"
+        )
+    if effective_reason:
+        print(f"  Reason: {effective_reason}")
+    return 0
+
+
+def _run_gateway_drain_cancel_cli(args) -> int:
+    json_output = bool(getattr(args, "json_output", False))
+    principal = getattr(args, "principal", None) or "cli"
+    result = cancel_gateway_drain(principal=principal)
+    if not isinstance(result, dict):
+        result = {
+            "ok": False,
+            "action": "cancel",
+            "error": "invalid drain cancel response",
+        }
+    ok = bool(result.get("ok"))
+    if json_output:
+        _print_drain_json(result)
+        return 0 if ok else 1
+    if not ok:
+        error = result.get("error")
+        error_text = (
+            _sanitize_drain_text(error, max_chars=200)
+            if isinstance(error, str) and error
+            else "unknown error"
+        )
+        print_error(f"Drain cancel failed: {error_text}")
+        return 1
+    if result.get("via") == "marker-fallback":
+        print_warning(
+            "No live gateway control socket answered — cleared the home "
+            "drain marker directly."
+        )
+    if result.get("was_draining") and result.get("draining"):
+        print_success(
+            "External drain cancelled; gateway is still shutting down"
+        )
+    elif result.get("was_draining"):
+        print_success(
+            "External drain cancelled — gateway will accept new turns"
+        )
+    elif result.get("draining"):
+        print("No external drain marker to cancel; gateway is still shutting down.")
+    else:
+        print("Gateway was not externally drained (nothing to cancel).")
+    return 0
+
+
+def _home_key(path: Path) -> str:
+    try:
+        return str(Path(path).resolve())
+    except OSError:
+        return str(path)
+
+
+def _running_gateway_drain_targets() -> list[tuple[str, Path]]:
+    """Return ``(profile, home)`` pairs for gateways that are actually running."""
+    targets: list[tuple[str, Path]] = []
+    seen: set[str] = set()
+
+    def _add(name: str, path: Path) -> None:
+        key = _home_key(Path(path))
+        if key in seen:
+            return
+        seen.add(key)
+        targets.append((name, Path(path)))
+
+    try:
+        from intellect_cli.profiles import get_active_profile_name
+
+        current_name = get_active_profile_name() or "default"
+    except Exception:
+        current_name = "default"
+
+    try:
+        current_pids = find_gateway_pids()
+    except Exception:
+        current_pids = []
+    if current_pids:
+        _add(current_name, get_intellect_home())
+
+    try:
+        for proc in find_profile_gateway_processes():
+            _add(proc.profile, proc.path)
+    except Exception:
+        logger.debug("profile gateway discovery failed", exc_info=True)
+    return targets
+
+
+def _control_socket_identify(home: Path, timeout: float = 1.0) -> dict | None:
+    try:
+        from gateway.control_socket import query_control_socket
+
+        resp = query_control_socket(
+            "identify", timeout=timeout, path=_drain_socket_path(home)
+        )
+    except Exception:
+        return None
+    if isinstance(resp, dict) and resp.get("ok") is True:
+        return resp
+    return None
+
+
+def _control_socket_role(home: Path, timeout: float = 1.0) -> str | None:
+    resp = _control_socket_identify(home, timeout=timeout)
+    if isinstance(resp, dict):
+        role = resp.get("role")
+        return role if isinstance(role, str) else None
+    return None
+
+
+def _positive_pid(value) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        return None
+    return value
+
+
+def _looks_like_gateway_cmdline(cmdline) -> bool:
+    if not isinstance(cmdline, str) or not cmdline:
+        return False
+    if "gateway.run" in cmdline:
+        return True
+    return "intellect_cli.main" in cmdline and "gateway" in cmdline
+
+
+def _ancestor_gateway_pids(limit: int = 8) -> set[int]:
+    """Best-effort PIDs of ancestor gateway processes (for gateway_mode)."""
+    pids: set[int] = set()
+    try:
+        import psutil  # type: ignore
+
+        proc = psutil.Process(os.getpid())
+        for parent in proc.parents()[:limit]:
+            try:
+                cmdline = " ".join(parent.cmdline())
+            except Exception:
+                cmdline = ""
+            if _looks_like_gateway_cmdline(cmdline):
+                pids.add(parent.pid)
+    except Exception:
+        pass
+    return pids
+
+
+def _current_update_gateway_exclusions() -> tuple[set[str], set[int], str | None]:
+    """Identify the gateway that owns this ``update --gateway`` invocation.
+
+    Returns ``(excluded_home_keys, excluded_pids, error)``. The current home
+    is the primary identity (``/update`` spawns the updater with the gateway's
+    own ``INTELLECT_HOME``); the PID-file/control-socket identity and gateway
+    ancestors add defence in depth. If the current home cannot be resolved we
+    return an error so the caller stays conservative instead of draining an
+    unknown set of gateways.
+    """
+    excluded_homes: set[str] = set()
+    excluded_pids: set[int] = set()
+    try:
+        current_home = get_intellect_home()
+        if current_home is None:
+            raise ValueError("get_intellect_home() returned None")
+        current_home = Path(current_home)
+        excluded_homes.add(_home_key(current_home))
+    except Exception as exc:
+        return (
+            excluded_homes,
+            excluded_pids,
+            f"cannot determine current INTELLECT_HOME ({exc})",
+        )
+
+    try:
+        from gateway.status import get_running_pid
+
+        pid = _positive_pid(
+            get_running_pid(current_home / "gateway.pid", cleanup_stale=False)
+        )
+        if pid is not None:
+            excluded_pids.add(pid)
+    except Exception:
+        logger.debug("update drain: could not read current gateway pidfile", exc_info=True)
+
+    ident = _control_socket_identify(current_home)
+    if isinstance(ident, dict):
+        pid = _positive_pid(ident.get("pid"))
+        if pid is not None:
+            excluded_pids.add(pid)
+
+    excluded_pids.update(_ancestor_gateway_pids())
+    excluded_pids.add(os.getpid())
+    return excluded_homes, excluded_pids, None
+
+
+def begin_update_gateway_drain(
+    *,
+    principal: str = "updater",
+    reason: str = "intellect update gateway restart",
+    gateway_mode: bool = False,
+    targets: list[tuple[str, Path]] | None = None,
+) -> dict | None:
+    """Drain running gateways before an update-driven restart.
+
+    Never raises and never blocks the update: per-target failures are printed
+    and logged. Returns a token for :func:`end_update_gateway_drain` when at
+    least one gateway was targeted, otherwise ``None``.
+
+    Each target is drained with a conditional create (``only_if_inactive``) so
+    an existing user/other-updater drain is never overwritten; pre-existing
+    drains are reported in ``already_draining`` and excluded from ownership.
+
+    ``gateway_mode`` (``intellect update --gateway`` spawned by ``/update``)
+    excludes only the invoking gateway: its current home/PID is restarted via
+    the in-process SIGUSR1 drain, while other running profile gateways are
+    still drained conditionally and released when the update finishes.
+    """
+    try:
+        from gateway.drain_control import current_owner_identity
+
+        owner_identity = current_owner_identity()
+        owner_pid = owner_identity.get("owner_pid")
+        owner_start_time = owner_identity.get("owner_start_time")
+
+        excluded_homes: set[str] = set()
+        excluded_pids: set[int] = set()
+        if gateway_mode:
+            excluded_homes, excluded_pids, ident_error = (
+                _current_update_gateway_exclusions()
+            )
+            if ident_error:
+                logger.warning(
+                    "update drain: %s; skipping external drain to stay "
+                    "conservative (in-process SIGUSR1 drain still applies)",
+                    ident_error,
+                )
+                return None
+
+        target_list = (
+            list(targets)
+            if targets is not None
+            else _running_gateway_drain_targets()
+        )
+        if not target_list:
+            return None
+        owned: list[dict] = []
+        already: list[dict] = []
+        for name, home in target_list:
+            home_path = Path(home)
+            home_key = _home_key(home_path)
+            if gateway_mode and home_key in excluded_homes:
+                logger.debug(
+                    "update drain: skipping current gateway home %s "
+                    "(in-process SIGUSR1 drain handles it)",
+                    home_path,
+                )
+                continue
+            # The multiplex supervisor serves no turns itself; its children
+            # are separate profile targets and are drained individually.
+            ident = _control_socket_identify(home_path)
+            role = ident.get("role") if isinstance(ident, dict) else None
+            if role == "supervisor":
+                logger.debug(
+                    "update drain: skipping supervisor control socket at %s "
+                    "(served profiles are drained individually)",
+                    home_path,
+                )
+                continue
+            if gateway_mode and isinstance(ident, dict):
+                ident_pid = _positive_pid(ident.get("pid"))
+                if ident_pid is not None and ident_pid in excluded_pids:
+                    logger.debug(
+                        "update drain: skipping current gateway PID %s at %s",
+                        ident_pid,
+                        home_path,
+                    )
+                    continue
+            res = request_gateway_drain(
+                principal=principal,
+                reason=reason,
+                home=home_path,
+                owner_pid=owner_pid,
+                owner_start_time=owner_start_time,
+                only_if_inactive=True,
+            )
+            if not isinstance(res, dict):
+                res = {"ok": False, "error": "invalid drain response"}
+            if not res.get("ok"):
+                error = res.get("error")
+                error_text = (
+                    _sanitize_drain_text(error, max_chars=200)
+                    if isinstance(error, str) and error
+                    else "unknown error"
+                )
+                name_label = _sanitize_drain_text(str(name), max_chars=64) or "?"
+                print(
+                    f"  ⚠ Could not drain gateway {name_label!r} before restart: "
+                    f"{error_text}"
+                )
+                logger.debug(
+                    "update drain request failed for %s: %s", name, res.get("error")
+                )
+                continue
+            entry = {
+                "profile": name,
+                "home": str(home_path),
+                "via": res.get("via"),
+                "already_draining": bool(res.get("already_draining")),
+                "requested_at": res.get("requested_at"),
+                "principal": res.get("principal") or principal,
+                "reason": (
+                    res.get("reason")
+                    if res.get("reason") is not None
+                    else reason
+                ),
+                "owner_pid": res.get("owner_pid", owner_pid),
+                "owner_start_time": res.get("owner_start_time", owner_start_time),
+                "owner_alive": res.get("owner_alive"),
+            }
+            if entry["already_draining"]:
+                # Conditional create left the existing marker untouched; this
+                # update does not own it and will never cancel it.
+                already.append(entry)
+                continue
+            if res.get("draining") is not True:
+                error = res.get("error")
+                if isinstance(error, str) and error:
+                    error_text = _sanitize_drain_text(error, max_chars=200)
+                else:
+                    error_text = (
+                        "drain request was acknowledged but no active drain "
+                        "is in effect (draining=false)"
+                    )
+                name_label = _sanitize_drain_text(str(name), max_chars=64) or "?"
+                print(
+                    f"  ⚠ Could not drain gateway {name_label!r} before restart: "
+                    f"{error_text}"
+                )
+                logger.debug(
+                    "update drain request for %s did not engage draining: %s",
+                    name,
+                    error_text,
+                )
+                continue
+            owned.append(entry)
+        if owned:
+            names = ", ".join(entry["profile"] for entry in owned)
+            print(f"  → Draining gateway(s) before restart: {names}")
+        if already:
+            names = ", ".join(entry["profile"] for entry in already)
+            print(
+                "  → Gateway(s) already externally drained; leaving existing "
+                f"drain untouched: {names}"
+            )
+        if not owned and not already:
+            return None
+        return {
+            "principal": principal,
+            "owner_pid": owner_pid,
+            "owner_start_time": owner_start_time,
+            "owned": owned,
+            "already_draining": already,
+        }
+    except Exception as exc:
+        logger.debug("update drain setup failed: %s", exc, exc_info=True)
+        return None
+
+
+def end_update_gateway_drain(token: dict | None) -> dict:
+    """Release only the update-owned external drains.
+
+    Pre-existing drains (``already_draining``) are never touched. A marker
+    whose ``requested_at``/``owner_pid`` no longer matches the fingerprint
+    recorded at request time was superseded by another caller and is left in
+    place (conditional cancel; failed/exception paths never issue an
+    unconditional cancel). Idempotent; never raises. Returns a summary dict
+    with ``released``, ``superseded``, ``failed`` and ``already_gone``.
+    """
+    summary = {
+        "released": [],
+        "superseded": [],
+        "failed": [],
+        "already_gone": [],
+    }
+    if not isinstance(token, dict):
+        return summary
+    from gateway.drain_control import cancel_drain, drain_requested
+
+    principal = token.get("principal") or "updater"
+    owned = token.get("owned") or []
+    released: list[str] = []
+
+    def _classify(home: Path, profile_label: str, result: dict) -> bool:
+        """Record one cancel response; True when no further cleanup is needed."""
+        removed = result.get("removed")
+        if removed is None:
+            removed = result.get("marker_removed", False)
+        superseded = bool(result.get("superseded"))
+        if superseded:
+            logger.info(
+                "update drain: marker for %s was superseded by another "
+                "request; leaving it in place",
+                home,
+            )
+            print(
+                f"  → Drain marker for {profile_label} was superseded by "
+                "another request; leaving it in place"
+            )
+            summary["superseded"].append(profile_label)
+            return True
+        if removed:
+            try:
+                still_draining = drain_requested(home=home)
+            except Exception:
+                still_draining = bool(result.get("draining"))
+            if still_draining:
+                logger.info(
+                    "update drain: cleared marker for %s but another drain "
+                    "is already active",
+                    home,
+                )
+                summary["superseded"].append(profile_label)
+                return True
+            released.append(profile_label)
+            summary["released"].append(profile_label)
+            return True
+        try:
+            still_draining = drain_requested(home=home)
+        except Exception:
+            still_draining = bool(result.get("draining"))
+        if still_draining:
+            return False
+        summary["already_gone"].append(profile_label)
+        return True
+
+    for entry in owned:
+        if not isinstance(entry, dict) or not entry.get("home"):
+            continue
+        home = Path(entry["home"])
+        raw_profile = entry.get("profile") or str(home)
+        profile_label = (
+            _sanitize_drain_text(str(raw_profile), max_chars=64) or str(home)
+        )
+        expected_at = entry.get("requested_at")
+        expected_owner = _positive_pid(entry.get("owner_pid"))
+        if (
+            not isinstance(expected_at, str)
+            or not expected_at.strip()
+            or len(expected_at) > _DRAIN_TIMESTAMP_MAX_CHARS
+        ):
+            expected_at = None
+        if expected_at is None and expected_owner is None:
+            logger.warning(
+                "update drain: no ownership fingerprint for %s; refusing "
+                "unconditional cleanup",
+                home,
+            )
+            summary["failed"].append(profile_label)
+            continue
+        try:
+            result = cancel_gateway_drain(
+                principal=principal,
+                home=home,
+                expected_requested_at=expected_at,
+                expected_owner_pid=expected_owner,
+            )
+            if not isinstance(result, dict):
+                result = {"ok": False, "error": "invalid cancel response"}
+            if result.get("ok") and _classify(home, profile_label, result):
+                continue
+            # Socket/marker cancel failed: retry the same conditional delete
+            # directly against the marker. Never fall back to unconditional.
+            logger.debug(
+                "update drain: cancel for %s failed (%s); retrying "
+                "conditional marker cleanup",
+                home,
+                result.get("error"),
+            )
+            marker_result = cancel_drain(
+                home=home,
+                expected_requested_at=expected_at,
+                expected_owner_pid=expected_owner,
+            )
+            if (
+                isinstance(marker_result, dict)
+                and marker_result.get("ok")
+                and _classify(home, profile_label, marker_result)
+            ):
+                continue
+            print(
+                "  ⚠ Could not clear update drain marker for "
+                f"{profile_label}"
+            )
+            summary["failed"].append(profile_label)
+        except Exception as exc:
+            logger.debug("update drain cleanup failed for %s: %s", home, exc)
+            try:
+                # Exception cleanup is conditional too: only remove the marker
+                # if it still belongs to this update; user drains survive.
+                marker_result = cancel_drain(
+                    home=home,
+                    expected_requested_at=expected_at,
+                    expected_owner_pid=expected_owner,
+                )
+                if (
+                    isinstance(marker_result, dict)
+                    and marker_result.get("ok")
+                    and _classify(home, profile_label, marker_result)
+                ):
+                    continue
+            except Exception:
+                pass
+            summary["failed"].append(profile_label)
+    if released:
+        print(
+            "  → Cleared update drain; gateway(s) accepting new turns again: "
+            + ", ".join(released)
+        )
+    return summary
+
+
 def gateway_command(args):
     """Handle gateway subcommands."""
     try:
@@ -5704,7 +6801,17 @@ def _gateway_command_inner(args):
             # Start fresh
             print("Starting gateway...")
             run_gateway(verbose=0)
-    
+
+    elif subcmd in ("drain", "drain-request"):
+        rc = _run_gateway_drain_cli(args)
+        if rc:
+            sys.exit(rc)
+
+    elif subcmd in ("drain-cancel", "cancel-drain"):
+        rc = _run_gateway_drain_cancel_cli(args)
+        if rc:
+            sys.exit(rc)
+
     elif subcmd == "status":
         deep = getattr(args, 'deep', False)
         full = getattr(args, 'full', False)
@@ -5774,6 +6881,10 @@ def _gateway_command_inner(args):
                 else:
                     print("  intellect gateway install  # Install as user service")
                     print("  sudo intellect gateway install --system  # Install as boot-time system service")
+
+        # Surface an active external drain (R-06) regardless of how the
+        # gateway is managed (systemd/launchd/Windows/manual).
+        _print_external_drain_status()
 
         # Show other profiles' gateway status for multi-profile awareness
         _print_other_profiles_gateway_status()

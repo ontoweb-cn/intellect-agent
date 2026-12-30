@@ -1,0 +1,9 @@
+$ /Users/simon/workspace/intellect-agent/.venv/bin/python /Users/simon/workspace/intellect-agent/tests/e2e-tests/results/hermes-ref-hardening/r06-updater-driver.py restart
+--- stdout ---
+  → Draining gateway(s) before restart: default
+  → Cleared update drain; gateway(s) accepting new turns again: default
+{"mode": "restart", "ok": true}
+
+--- stderr ---
+
+--- returncode: 0 ---

@@ -118,6 +118,13 @@ def _safe_lower(value) -> str:
     return str(value or "").strip().lower()
 
 
+_CONTINUATION_END_REASONS = frozenset({"compression", "cli_close"})
+
+
+def _normalized_end_reason(value) -> str:
+    return str(value or "").strip().lower()
+
+
 def _normalize_source_name(value: object) -> str:
     source = _safe_lower(value)
     if not source:
@@ -226,11 +233,12 @@ def is_cli_session_row_visible(row: dict) -> bool:
 def _is_continuation_session(parent: dict | None, child: dict | None) -> bool:
     """Return True when ``child`` is the next segment of the same conversation.
 
-    Compression rotates session ids automatically. A manual CLI close followed
-    by ``intellect -c`` also records a new child session; for sidebar projection it
-    should continue the same visible conversation rather than becoming a
-    separate child-session row. Plain parent/child links that started before the
-    parent's ended boundary remain child sessions.
+    Compression (``compression``) rotates session ids automatically. A manual
+    CLI close (``cli_close``) followed by ``intellect -c`` also records a new
+    child session; for sidebar projection it should continue the same visible
+    conversation rather than becoming a separate child-session row. Plain
+    parent/child links that started before the parent's ended boundary remain
+    child sessions.
 
     Do not collapse lineage across raw sources. A WebUI session that continues
     from a Telegram/CLI/etc. parent must remain visible as its own surface-owned
@@ -245,7 +253,7 @@ def _is_continuation_session(parent: dict | None, child: dict | None) -> bool:
     child_source = str(child.get('source') or '').strip().lower()
     if parent_source and child_source and parent_source != child_source:
         return False
-    if parent.get('end_reason') not in {'compression', 'cli_close'}:
+    if _normalized_end_reason(parent.get('end_reason')) not in _CONTINUATION_END_REASONS:
         return False
     ended_at = parent.get('ended_at')
     if ended_at is None:
@@ -278,6 +286,81 @@ def _continuation_root_id(rows_by_id: dict[str, dict], session_id: str | None) -
         current_id = str(parent_id)
         seen.add(current_id)
     return root_id
+
+
+_IMPORTABLE_SESSION_PAGE_SIZE = 500
+
+
+def _importable_session_raw_prefix_is_closed(
+    raw_rows: list[dict],
+    *,
+    parent_lookup=None,
+    exclude_sources: list[str] | None = None,
+) -> bool:
+    """Return True when a fetched raw-row prefix is safe to project/slice.
+
+    Compression and CLI-close (``compression`` / ``cli_close``) continuation
+    chains can span keyset page boundaries: a root and its continuation child
+    may be ordered apart (or a child may appear before its root).  Projecting
+    only a partial chain can drop a visible conversation or return it under
+    the wrong tip.  Treat the prefix as open while a fetched row still
+    references a continuation parent that could be admitted later, or while a
+    ``compression``/``cli_close`` segment has no continuation child in the
+    prefix yet.  Missing parents that are not continuation parents cannot
+    change projection and therefore do not block closure; parent lookups are
+    cached per prefix check.
+    """
+    ids = {
+        str(row.get("id"))
+        for row in raw_rows
+        if row.get("id") is not None
+    }
+    children_by_parent: dict[str, list[dict]] = {}
+    for row in raw_rows:
+        parent_id = row.get("parent_session_id")
+        if parent_id:
+            children_by_parent.setdefault(str(parent_id), []).append(row)
+    excluded = {str(source) for source in (exclude_sources or []) if source}
+    parent_cache: dict[str, dict | None] = {}
+
+    def _lookup_parent(parent_id: str):
+        if parent_id in parent_cache:
+            return parent_cache[parent_id]
+        parent = None
+        if parent_lookup is not None:
+            try:
+                parent = parent_lookup(parent_id)
+            except Exception:
+                parent = None
+        if parent is not None and not isinstance(parent, dict):
+            try:
+                parent = dict(parent)
+            except (TypeError, ValueError):
+                parent = None
+        parent_cache[parent_id] = parent
+        return parent
+
+    for row in raw_rows:
+        parent_id = row.get("parent_session_id")
+        if parent_id and str(parent_id) not in ids:
+            parent = _lookup_parent(str(parent_id))
+            if parent is None or not _is_continuation_session(parent, row):
+                # A missing parent that is not a continuation parent can never
+                # collapse this row, so it must not force extra page fetches.
+                continue
+            parent_source = str(parent.get("source") or "").strip()
+            if parent_source and excluded and parent_source in excluded:
+                # The continuation parent can never be admitted to this
+                # listing, so it cannot merge with this row either.
+                continue
+            # The continuation parent is not in the prefix yet and may still
+            # arrive on a later page: keep walking until it is included.
+            return False
+        if _normalized_end_reason(row.get("end_reason")) in _CONTINUATION_END_REASONS:
+            children = children_by_parent.get(str(row.get("id")), [])
+            if not any(_is_continuation_session(row, child) for child in children):
+                return False
+    return True
 
 
 def _project_agent_session_rows(rows: list[dict]) -> list[dict]:
@@ -336,7 +419,7 @@ def _project_agent_session_rows(rows: list[dict]) -> list[dict]:
 
         segment_count = 1
         tip = row
-        if row.get('end_reason') in {'compression', 'cli_close'}:
+        if _normalized_end_reason(row.get('end_reason')) in _CONTINUATION_END_REASONS:
             tip, segment_count = compression_tip(row)
         if not tip or (tip.get('actual_message_count') or 0) <= 0:
             continue
@@ -469,30 +552,68 @@ def read_importable_agent_session_rows(
                    {user_message_count_expr} AS actual_user_message_count,
                    MAX(m.timestamp) AS last_activity
         """
-        if limit is not None:
-            result_limit = max(0, int(limit))
-            if result_limit == 0:
-                return []
-            # The sidebar only needs a small visible window. Bound the expensive
-            # messages join to a recent-activity candidate set instead of
-            # aggregating every historical Intellect state.db session before
-            # slicing in Python. The candidate ordering must include the latest
-            # message timestamp, not only ``started_at``: long-lived CLI sessions
-            # can be resumed days later and should still surface at the top.
-            # Oversampling preserves room for hidden compression segments or
-            # other rows filtered after projection.
-            candidate_limit = max(result_limit * 8, result_limit)
+        result_limit = None if limit is None else max(0, int(limit))
+        if result_limit == 0:
+            return []
+
+        def _legacy_parent_lookup(parent_id: str):
+            try:
+                parent_cur = conn.execute(
+                    "SELECT s.id, s.source, "
+                    f"{end_reason_expr}, {session_source_expr}, {ended_expr} "
+                    "FROM sessions s WHERE s.id = ?",
+                    (parent_id,),
+                )
+                parent_row = parent_cur.fetchone()
+            except Exception:
+                return None
+            return dict(parent_row) if parent_row is not None else None
+
+        # The sidebar needs only a small visible window, but filtering can hide
+        # arbitrarily many empty/compression-segment/excluded rows at the front
+        # of the ordering. Walk keyset pages (bounded per page for the expensive
+        # messages join) and accumulate raw rows until enough visible rows are
+        # available; projecting only after accumulation keeps compression chains
+        # that span a page boundary collapsed into one logical conversation.
+        activity_expr = (
+            "COALESCE((SELECT MAX(mx.timestamp) FROM messages mx "
+            "WHERE mx.session_id = s.id), s.started_at, 0)"
+        )
+        outer_order_expr = "COALESCE(MAX(m.timestamp), s.started_at, 0)"
+        page_size = _IMPORTABLE_SESSION_PAGE_SIZE
+        raw_rows: list[dict] = []
+        projected: list[dict] = []
+        cursor = None
+        while True:
+            keyset_sql = ""
+            keyset_params: list[object] = []
+            if cursor is not None:
+                keyset_sql = f"""
+                    AND (
+                        {activity_expr} < ?
+                        OR ({activity_expr} = ? AND (
+                            COALESCE(s.started_at, 0) < ?
+                            OR (COALESCE(s.started_at, 0) = ? AND s.id < ?)
+                        ))
+                    )
+                """
+                keyset_params = [
+                    cursor["last_activity"],
+                    cursor["last_activity"],
+                    cursor["started_at"],
+                    cursor["started_at"],
+                    cursor["id"],
+                ]
             cur.execute(
                 f"""
                 WITH candidates AS (
                     SELECT s.id
                     FROM sessions s
                     WHERE {' AND '.join(where_clauses)}
-                    ORDER BY COALESCE(
-                        (SELECT MAX(mx.timestamp) FROM messages mx WHERE mx.session_id = s.id),
-                        s.started_at
-                    ) DESC,
-                    s.started_at DESC
+                    {keyset_sql}
+                    ORDER BY {activity_expr} DESC,
+                             COALESCE(s.started_at, 0) DESC,
+                             s.id DESC
                     LIMIT ?
                 )
                 {select_sql}
@@ -500,28 +621,41 @@ def read_importable_agent_session_rows(
                 JOIN candidates c ON c.id = s.id
                 LEFT JOIN messages m ON m.session_id = s.id
                 GROUP BY s.id
-                ORDER BY COALESCE(MAX(m.timestamp), s.started_at) DESC
+                ORDER BY {outer_order_expr} DESC,
+                         COALESCE(s.started_at, 0) DESC,
+                         s.id DESC
+                LIMIT ?
                 """,
-                [*params, candidate_limit],
+                [*params, *keyset_params, page_size + 1, page_size + 1],
             )
-        else:
-            cur.execute(
-                f"""
-                {select_sql}
-                FROM sessions s
-                LEFT JOIN messages m ON m.session_id = s.id
-                WHERE {' AND '.join(where_clauses)}
-                GROUP BY s.id
-                ORDER BY COALESCE(MAX(m.timestamp), s.started_at) DESC
-                """,
-                params,
-            )
-        projected = _project_agent_session_rows([dict(row) for row in cur.fetchall()])
-        projected = [_with_normalized_source(row) for row in projected]
-        projected = [row for row in projected if is_cli_session_row_visible(row)]
-        if limit is None:
+            fetched = cur.fetchall()
+            has_more = len(fetched) > page_size
+            page_rows = [dict(row) for row in fetched[:page_size]]
+            raw_rows.extend(page_rows)
+            projected = _project_agent_session_rows(raw_rows)
+            projected = [_with_normalized_source(row) for row in projected]
+            projected = [row for row in projected if is_cli_session_row_visible(row)]
+            if not has_more or not page_rows:
+                break
+            if result_limit is not None and len(projected) >= result_limit:
+                if _importable_session_raw_prefix_is_closed(
+                    raw_rows,
+                    parent_lookup=_legacy_parent_lookup,
+                    exclude_sources=exclude_sources,
+                ):
+                    break
+            last = page_rows[-1]
+            last_activity = last.get("last_activity")
+            if last_activity is None:
+                last_activity = last.get("started_at")
+            cursor = {
+                "last_activity": float(last_activity) if last_activity is not None else 0.0,
+                "started_at": float(last.get("started_at") or 0.0),
+                "id": str(last.get("id") or ""),
+            }
+        if result_limit is None:
             return projected
-        return projected[:max(0, int(limit))]
+        return projected[:result_limit]
     finally:
         db.close()
 
@@ -564,25 +698,105 @@ def read_importable_agent_session_rows_for_profile(
             result_limit = max(0, int(limit))
             if result_limit == 0:
                 return []
-            candidate_limit = max(result_limit * 8, result_limit)
         else:
             result_limit = None
-            candidate_limit = 2000
+
+        list_page = getattr(db, "list_sessions_page", None)
+        use_page_api = callable(list_page)
+        list_rich = getattr(db, "list_sessions_rich", None)
+        get_session = getattr(db, "get_session", None)
+
+        def _lookup_parent(parent_id: str):
+            if not callable(get_session):
+                return None
+            try:
+                parent = get_session(parent_id)
+            except Exception:
+                return None
+            if parent is None:
+                return None
+            try:
+                return dict(parent)
+            except (TypeError, ValueError):
+                return parent
 
         # Include compression continuations so Python projection can collapse
-        # chains the same way as the legacy sqlite3 sidebar query.
-        rows = db.list_sessions_rich(
-            exclude_sources=exclude,
-            limit=candidate_limit,
-            order_by_last_active=True,
-            project_compression_tips=False,
-            include_children=True,
-            member_id=actor_member_id,
-        )
-        mapped = [_map_rich_row_to_importable(r) for r in rows]
-        projected = _project_agent_session_rows(mapped)
-        projected = [_with_normalized_source(row) for row in projected]
-        projected = [row for row in projected if is_cli_session_row_visible(row)]
+        # chains the same way as the legacy sqlite3 sidebar query. Rather than
+        # capping candidates at limit*8 (which truncates visible rows whenever
+        # filtered/empty/compression-segment rows dominate the front of the
+        # ordering), walk keyset pages and re-project the accumulated raw rows
+        # until enough visible rows exist (or history is exhausted). Raw rows
+        # are accumulated before projection so compression chains that span a
+        # page boundary still collapse into one logical conversation.
+        raw_rows: list[dict] = []
+        projected: list[dict] = []
+        cursor = None
+        seen_cursors: set[str] = set()
+        offset = 0
+        while True:
+            if use_page_api:
+                page = list_page(
+                    exclude_sources=exclude,
+                    limit=_IMPORTABLE_SESSION_PAGE_SIZE,
+                    order_by_last_active=True,
+                    project_compression_tips=False,
+                    include_children=True,
+                    member_id=actor_member_id,
+                    cursor=cursor,
+                )
+                if not isinstance(page, dict) and callable(list_rich):
+                    # A lightweight/fake DB handle may expose a non-page
+                    # list_sessions_page attribute; fall back to offset paging
+                    # through list_sessions_rich().
+                    use_page_api = False
+                    cursor = None
+                    offset = 0
+                    raw_rows = []
+                    projected = []
+                    continue
+                page = page if isinstance(page, dict) else {}
+                page_rows = list(page.get("sessions") or [])
+                has_more = bool(page.get("has_more"))
+                next_cursor = page.get("next_cursor")
+            else:
+                # Compatibility fallback for lightweight/fake DB handles that
+                # only implement list_sessions_rich().
+                page_rows = list(
+                    list_rich(
+                        exclude_sources=exclude,
+                        limit=_IMPORTABLE_SESSION_PAGE_SIZE,
+                        offset=offset,
+                        order_by_last_active=True,
+                        project_compression_tips=False,
+                        include_children=True,
+                        member_id=actor_member_id,
+                    )
+                    or []
+                )
+                has_more = len(page_rows) >= _IMPORTABLE_SESSION_PAGE_SIZE
+                next_cursor = True if has_more else None
+                offset += len(page_rows)
+
+            raw_rows.extend(page_rows)
+            mapped = [_map_rich_row_to_importable(r) for r in raw_rows]
+            projected = _project_agent_session_rows(mapped)
+            projected = [_with_normalized_source(row) for row in projected]
+            projected = [row for row in projected if is_cli_session_row_visible(row)]
+
+            if not has_more or not page_rows or next_cursor is None:
+                break
+            if result_limit is not None and len(projected) >= result_limit:
+                if _importable_session_raw_prefix_is_closed(
+                    raw_rows,
+                    parent_lookup=_lookup_parent,
+                    exclude_sources=exclude,
+                ):
+                    break
+            if use_page_api:
+                if not isinstance(next_cursor, str) or next_cursor in seen_cursors:
+                    break
+                seen_cursors.add(next_cursor)
+                cursor = next_cursor
         if result_limit is None:
             return projected
         return projected[:result_limit]

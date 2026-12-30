@@ -925,9 +925,10 @@ def _execute_remote(
         _ship_file_to_remote(env, f"{sandbox_dir}/intellect_tools.py", tools_src)
         _ship_file_to_remote(env, f"{sandbox_dir}/script.py", code)
 
-        # Wrapped so the thread inherits the turn's approval context + callbacks
-        # (see tools.thread_context) — else sandbox RPC tool calls lose approval
-        # routing (#33057).
+        # Wrapped so the thread inherits the turn's approval context, callbacks
+        # and R-04 tool-attempt ContextVar (see tools.thread_context) — else
+        # sandbox RPC tool calls lose approval routing (#33057) and attempt
+        # recording.
         rpc_thread = threading.Thread(
             target=propagate_context_to_thread(_rpc_poll_loop),
             args=(
@@ -1218,9 +1219,10 @@ def execute_code(
             os.chmod(sock_path, 0o600)
         server_sock.listen(1)
 
-        # Wrapped so the thread inherits the turn's approval context + callbacks
-        # (see tools.thread_context) — else gateway sandbox tool calls silently
-        # auto-approve dangerous commands (#33057, #30882).
+        # Wrapped so the thread inherits the turn's approval context, callbacks
+        # and R-04 tool-attempt ContextVar (see tools.thread_context) — else
+        # gateway sandbox tool calls silently auto-approve dangerous commands
+        # (#33057, #30882) and direct tool calls lose their attempt rows.
         rpc_thread = threading.Thread(
             target=propagate_context_to_thread(_rpc_server_loop),
             args=(

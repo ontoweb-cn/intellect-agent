@@ -69,6 +69,9 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 9091
 MAX_STORED_RESPONSES = 100
 MAX_REQUEST_BYTES = 10_000_000  # 10 MB — accommodates long agent conversations with tool calls
+SESSION_MESSAGE_DEFAULT_PAGE_LIMIT = 50
+SESSION_MESSAGE_MAX_PAGE_LIMIT = 500
+SESSION_MESSAGE_MAX_AFTER_ID = (1 << 63) - 1
 CHAT_COMPLETIONS_SSE_KEEPALIVE_SECONDS = 30.0
 MAX_NORMALIZED_TEXT_LENGTH = 65_536  # 64 KB cap for normalized content parts
 MAX_CONTENT_LIST_SIZE = 1_000  # Max items when content is an array
@@ -1486,7 +1489,7 @@ class APIServerAdapter(BasePlatformAdapter):
     @staticmethod
     def _message_response(message: Dict[str, Any]) -> Dict[str, Any]:
         safe_keys = (
-            "id", "session_id", "role", "content", "tool_call_id", "tool_calls",
+            "id", "message_uid", "session_id", "role", "content", "tool_call_id", "tool_calls",
             "tool_name", "timestamp", "token_count", "finish_reason", "reasoning",
             "reasoning_content",
         )
@@ -1521,7 +1524,13 @@ class APIServerAdapter(BasePlatformAdapter):
             return []
 
     async def _handle_list_sessions(self, request: "web.Request") -> "web.Response":
-        """GET /api/sessions — list persisted Intellect sessions."""
+        """GET /api/sessions — list persisted Intellect sessions.
+
+        Supports the legacy ``limit``/``offset`` paging and an opaque keyset
+        ``cursor`` (R-07).  Responses always include ``has_more`` and
+        ``next_cursor`` (``null`` when exhausted); passing ``next_cursor`` back
+        as ``cursor`` yields the next page without repeats or omissions.
+        """
         auth_err = self._check_auth(request)
         if auth_err:
             return auth_err
@@ -1532,24 +1541,49 @@ class APIServerAdapter(BasePlatformAdapter):
 
         limit = self._parse_nonnegative_int(request.query.get("limit"), default=50, maximum=200)
         offset = self._parse_nonnegative_int(request.query.get("offset"), default=0, maximum=1_000_000)
+        cursor = request.query.get("cursor")
+        if cursor is not None and offset:
+            return web.json_response(
+                _openai_error(
+                    "cursor cannot be combined with a non-zero offset",
+                    code="invalid_cursor",
+                    param="cursor",
+                ),
+                status=400,
+            )
         source = request.query.get("source") or None
         include_children = _coerce_request_bool(request.query.get("include_children"), default=False)
         # Scope to the authenticated member when in multi-user mode.
         member_id = (request.get("member_info") or {}).get("member_id")
-        sessions = db.list_sessions_rich(
-            source=source,
-            limit=limit,
-            offset=offset,
-            include_children=include_children,
-            order_by_last_active=True,
-            member_id=member_id,
-        )
+        try:
+            page = db.list_sessions_page(
+                source=source,
+                limit=limit,
+                offset=offset,
+                include_children=include_children,
+                order_by_last_active=True,
+                member_id=member_id,
+                cursor=cursor,
+            )
+        except (ValueError, OverflowError, TypeError) as exc:
+            return web.json_response(
+                _openai_error(f"Invalid cursor: {exc}", code="invalid_cursor", param="cursor"),
+                status=400,
+            )
+        except sqlite3.Error as exc:
+            logger.warning("Failed to list sessions: %s", exc)
+            return web.json_response(
+                _openai_error("Session database unavailable", code="session_db_unavailable"),
+                status=503,
+            )
+        sessions = page["sessions"]
         return web.json_response({
             "object": "list",
             "data": [self._session_response(s) for s in sessions],
             "limit": limit,
             "offset": offset,
-            "has_more": len(sessions) == limit,
+            "has_more": bool(page["has_more"]),
+            "next_cursor": page["next_cursor"],
         })
 
     async def _handle_create_session(self, request: "web.Request") -> "web.Response":
@@ -1641,7 +1675,14 @@ class APIServerAdapter(BasePlatformAdapter):
         return web.json_response({"object": "intellect.session.deleted", "id": session_id, "deleted": bool(deleted)})
 
     async def _handle_session_messages(self, request: "web.Request") -> "web.Response":
-        """GET /api/sessions/{session_id}/messages."""
+        """GET /api/sessions/{session_id}/messages.
+
+        Legacy calls without paging parameters return the full transcript.
+        Optional ``limit`` (1..500) and opaque ``cursor`` (or integer
+        ``after_id``) page through messages in stable ``id`` order and return
+        ``has_more`` / ``next_cursor`` (``null`` on the last page).  Every
+        message carries a stable ``message_uid`` (its persisted row id).
+        """
         auth_err = self._check_auth(request)
         if auth_err:
             return auth_err
@@ -1650,12 +1691,92 @@ class APIServerAdapter(BasePlatformAdapter):
         if err:
             return err
         db = self._ensure_session_db()
-        messages = db.get_messages(session_id)
-        return web.json_response({
+        if db is None:
+            return web.json_response(
+                _openai_error("Session database unavailable", code="session_db_unavailable"),
+                status=503,
+            )
+
+        raw_limit = request.query.get("limit")
+        raw_cursor = request.query.get("cursor")
+        raw_after_id = request.query.get("after_id")
+
+        limit: Optional[int] = None
+        if raw_limit is not None:
+            try:
+                limit = int(str(raw_limit).strip())
+            except (TypeError, ValueError):
+                limit = None
+            if limit is None or limit < 1 or limit > SESSION_MESSAGE_MAX_PAGE_LIMIT:
+                return web.json_response(
+                    _openai_error(
+                        f"limit must be an integer between 1 and {SESSION_MESSAGE_MAX_PAGE_LIMIT}",
+                        code="invalid_limit",
+                        param="limit",
+                    ),
+                    status=400,
+                )
+
+        after_id: Optional[int] = None
+        if raw_after_id is not None:
+            try:
+                after_id = int(str(raw_after_id).strip())
+            except (TypeError, ValueError):
+                after_id = None
+            if after_id is None or after_id < 0 or after_id > SESSION_MESSAGE_MAX_AFTER_ID:
+                return web.json_response(
+                    _openai_error(
+                        "after_id must be an integer between 0 and "
+                        f"{SESSION_MESSAGE_MAX_AFTER_ID}",
+                        code="invalid_after_id",
+                        param="after_id",
+                    ),
+                    status=400,
+                )
+
+        if raw_cursor is not None and after_id is not None:
+            return web.json_response(
+                _openai_error(
+                    "cursor and after_id cannot be combined",
+                    code="invalid_cursor",
+                    param="cursor",
+                ),
+                status=400,
+            )
+
+        paginated = raw_limit is not None or raw_cursor is not None or raw_after_id is not None
+        effective_limit = limit
+        if paginated and effective_limit is None:
+            effective_limit = SESSION_MESSAGE_DEFAULT_PAGE_LIMIT
+        try:
+            page = db.get_messages_page(
+                session_id,
+                limit=effective_limit,
+                cursor=raw_cursor,
+                after_id=after_id,
+            )
+        except (ValueError, OverflowError, TypeError) as exc:
+            return web.json_response(
+                _openai_error(f"Invalid cursor: {exc}", code="invalid_cursor", param="cursor"),
+                status=400,
+            )
+        except sqlite3.Error as exc:
+            logger.warning("Failed to load messages for %s: %s", session_id, exc)
+            return web.json_response(
+                _openai_error("Session database unavailable", code="session_db_unavailable"),
+                status=503,
+            )
+
+        payload: Dict[str, Any] = {
             "object": "list",
             "session_id": session_id,
-            "data": [self._message_response(m) for m in messages],
-        })
+            "data": [self._message_response(m) for m in page["messages"]],
+            "has_more": bool(page["has_more"]),
+            "next_cursor": page["next_cursor"],
+        }
+        if paginated:
+            payload["limit"] = effective_limit
+        return web.json_response(payload)
 
     async def _handle_fork_session(self, request: "web.Request") -> "web.Response":
         """POST /api/sessions/{session_id}/fork — branch via current SessionDB primitives."""

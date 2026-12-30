@@ -24,6 +24,7 @@ import os
 import json
 import re
 import asyncio
+import contextvars
 import logging
 import threading
 import time
@@ -140,7 +141,18 @@ def _run_async(coro):
                 worker_loop.close()
 
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-        future = pool.submit(_run_in_worker)
+        # Preserve the caller's ContextVars (including the R-04 attempt
+        # ContextVar, approval/session keys, ...) inside the disposable
+        # worker thread.  ``ThreadPoolExecutor.submit`` starts a fresh empty
+        # context, so an async tool handler invoking a nested direct
+        # ``handle_function_call`` would otherwise lose the active attempt
+        # scope and record nothing.
+        worker_context = contextvars.copy_context()
+
+        def _run_in_worker_with_context():
+            return worker_context.run(_run_in_worker)
+
+        future = pool.submit(_run_in_worker_with_context)
         try:
             return future.result(timeout=300)
         except concurrent.futures.TimeoutError:
@@ -966,82 +978,127 @@ def handle_function_call(
             if function_name in {"write_file", "patch"}:
                 return json.dumps({"error": "Edit approval denied: approval guard failed"}, ensure_ascii=False)
 
-        # Notify the read-loop tracker when a non-read/search tool runs,
-        # so the *consecutive* counter resets (reads after other work are fine).
-        if function_name not in _READ_SEARCH_TOOLS:
+        # ── Durable attempt gate for direct/nested dispatches (R-04) ──
+        # Executor-managed top-level calls already recorded their attempt and
+        # set a one-shot managed marker, so they must not be recorded twice.
+        # Direct calls made inside an active executor/tool context (e.g.
+        # execute_code RPC threads) record here, after all block/validation
+        # checks above and right before the real registry dispatch.
+        from agent import tool_attempts as _tool_attempts
+
+        _attempt_id = None
+        _attempt_ctx = None
+        _attempt_outcome = "error"
+        with _tool_attempts.consume_managed_tool_attempt_call() as _managed_attempt:
+            _attempt_ctx = _tool_attempts.get_tool_attempt_context()
+            if (
+                not _managed_attempt
+                and _attempt_ctx is not None
+                and registry.get_entry(function_name) is not None
+            ):
+                try:
+                    _attempt_id = _tool_attempts.start_tool_attempt(
+                        _attempt_ctx, tool_call_id, function_name,
+                    )
+                except _tool_attempts.ToolAttemptWriteError:
+                    logger.warning(
+                        "tool %s not started: attempt record failed",
+                        function_name,
+                    )
+                    return _tool_attempts.format_attempt_write_failure(function_name)
+
             try:
-                from tools.file_tools import notify_other_tool_call
-                notify_other_tool_call(task_id or "default")
-            except Exception:
-                # file_tools may not be loaded yet
-                logger.debug('non-critical operation failed', exc_info=True)
+                # Notify the read-loop tracker when a non-read/search tool runs,
+                # so the *consecutive* counter resets (reads after other work are fine).
+                if function_name not in _READ_SEARCH_TOOLS:
+                    try:
+                        from tools.file_tools import notify_other_tool_call
+                        notify_other_tool_call(task_id or "default")
+                    except Exception:
+                        # file_tools may not be loaded yet
+                        logger.debug('non-critical operation failed', exc_info=True)
 
-        # Measure tool dispatch latency so post_tool_call and
-        # transform_tool_result hooks can observe per-tool duration.
-        # Inspired by Claude Code 2.1.119, which added ``duration_ms`` to
-        # PostToolUse hook inputs so plugin authors can build latency
-        # dashboards, budget alerts, and regression canaries without having
-        # to wrap every tool manually.  We use monotonic() so the value is
-        # unaffected by wall-clock adjustments during the call.
-        _dispatch_start = time.monotonic()
-        if function_name == "execute_code":
-            # Prefer the caller-provided list so subagents can't overwrite
-            # the parent's tool set via the process-global.
-            sandbox_enabled = enabled_tools if enabled_tools is not None else _last_resolved_tool_names
-            result = registry.dispatch(
-                function_name, function_args,
-                task_id=task_id,
-                enabled_tools=sandbox_enabled,
-            )
-        else:
-            result = registry.dispatch(
-                function_name, function_args,
-                task_id=task_id,
-                user_task=user_task,
-            )
-        duration_ms = int((time.monotonic() - _dispatch_start) * 1000)
+                # Measure tool dispatch latency so post_tool_call and
+                # transform_tool_result hooks can observe per-tool duration.
+                # Inspired by Claude Code 2.1.119, which added ``duration_ms`` to
+                # PostToolUse hook inputs so plugin authors can build latency
+                # dashboards, budget alerts, and regression canaries without having
+                # to wrap every tool manually.  We use monotonic() so the value is
+                # unaffected by wall-clock adjustments during the call.
+                _dispatch_start = time.monotonic()
+                if function_name == "execute_code":
+                    # Prefer the caller-provided list so subagents can't overwrite
+                    # the parent's tool set via the process-global.
+                    sandbox_enabled = enabled_tools if enabled_tools is not None else _last_resolved_tool_names
+                    result = registry.dispatch(
+                        function_name, function_args,
+                        task_id=task_id,
+                        enabled_tools=sandbox_enabled,
+                    )
+                else:
+                    result = registry.dispatch(
+                        function_name, function_args,
+                        task_id=task_id,
+                        user_task=user_task,
+                    )
+                duration_ms = int((time.monotonic() - _dispatch_start) * 1000)
 
-        try:
-            from intellect_cli.plugins import invoke_hook
-            invoke_hook(
-                "post_tool_call",
-                tool_name=function_name,
-                args=function_args,
-                result=result,
-                task_id=task_id or "",
-                session_id=session_id or "",
-                tool_call_id=tool_call_id or "",
-                duration_ms=duration_ms,
-            )
-        except Exception as _hook_err:
-            logger.debug("post_tool_call hook error: %s", _hook_err)
+                try:
+                    from intellect_cli.plugins import invoke_hook
+                    invoke_hook(
+                        "post_tool_call",
+                        tool_name=function_name,
+                        args=function_args,
+                        result=result,
+                        task_id=task_id or "",
+                        session_id=session_id or "",
+                        tool_call_id=tool_call_id or "",
+                        duration_ms=duration_ms,
+                    )
+                except Exception as _hook_err:
+                    logger.debug("post_tool_call hook error: %s", _hook_err)
 
-        # Generic tool-result canonicalization seam: plugins receive the
-        # final result string (JSON, usually) and may replace it by
-        # returning a string from transform_tool_result. Runs after
-        # post_tool_call (which stays observational) and before the result
-        # is appended back into conversation context. Fail-open; the first
-        # valid string return wins; non-string returns are ignored.
-        try:
-            from intellect_cli.plugins import invoke_hook
-            hook_results = invoke_hook(
-                "transform_tool_result",
-                tool_name=function_name,
-                args=function_args,
-                result=result,
-                task_id=task_id or "",
-                session_id=session_id or "",
-                tool_call_id=tool_call_id or "",
-                duration_ms=duration_ms,
-            )
-            for hook_result in hook_results:
-                if isinstance(hook_result, str):
-                    result = hook_result
-                    break
-        except Exception as _hook_err:
-            logger.debug("transform_tool_result hook error: %s", _hook_err)
+                # Generic tool-result canonicalization seam: plugins receive the
+                # final result string (JSON, usually) and may replace it by
+                # returning a string from transform_tool_result. Runs after
+                # post_tool_call (which stays observational) and before the result
+                # is appended back into conversation context. Fail-open; the first
+                # valid string return wins; non-string returns are ignored.
+                try:
+                    from intellect_cli.plugins import invoke_hook
+                    hook_results = invoke_hook(
+                        "transform_tool_result",
+                        tool_name=function_name,
+                        args=function_args,
+                        result=result,
+                        task_id=task_id or "",
+                        session_id=session_id or "",
+                        tool_call_id=tool_call_id or "",
+                        duration_ms=duration_ms,
+                    )
+                    for hook_result in hook_results:
+                        if isinstance(hook_result, str):
+                            result = hook_result
+                            break
+                except Exception as _hook_err:
+                    logger.debug("transform_tool_result hook error: %s", _hook_err)
 
-        return result
+                if _attempt_id:
+                    try:
+                        from agent.display import _detect_tool_failure
+                        _attempt_failed, _ = _detect_tool_failure(function_name, result)
+                    except Exception:
+                        _attempt_failed = False
+                    _attempt_outcome = "error" if _attempt_failed else "success"
+                return result
+            finally:
+                if _attempt_id and _attempt_ctx is not None:
+                    _tool_attempts.finish_tool_attempt(
+                        _attempt_ctx,
+                        _attempt_id,
+                        outcome=_attempt_outcome,
+                        committed=False,
+                    )
 
     except Exception as e:
         error_msg = f"Error executing {function_name}: {str(e)}"

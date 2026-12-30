@@ -1,0 +1,79 @@
+{
+  "base": "http://127.0.0.1:9129/",
+  "fixtureSession": "hrr000000001",
+  "initial": {
+    "sid": "hrr000000001",
+    "loaded": 30,
+    "uniqueUids": 30,
+    "firstUid": "local-sidecar-2bf797a8f47f-45",
+    "lastUid": "local-sidecar-2bf797a8f47f-74",
+    "firstContent": "HRR message 45",
+    "lastContent": "HRR message 74",
+    "truncated": true,
+    "oldestIdx": 45,
+    "indicatorText": "↑ Scroll up or click to load older messages",
+    "indicatorPresent": true,
+    "domRows": 30,
+    "innerStart": "↑ Scroll up or click to load older messages\nI\nIntellect\n\nHRR message 45\n\n9月21日 22:58\nHRR message 46\n9月21日 22:59\nI\nIntell"
+  },
+  "afterFirstOlder": {
+    "sid": "hrr000000001",
+    "loaded": 60,
+    "uniqueUids": 60,
+    "firstUid": "local-sidecar-2bf797a8f47f-15",
+    "lastUid": "local-sidecar-2bf797a8f47f-74",
+    "firstContent": "HRR message 15",
+    "lastContent": "HRR message 74",
+    "truncated": true,
+    "oldestIdx": 15,
+    "indicatorText": "↑ Scroll up or click to load older messages",
+    "indicatorPresent": true,
+    "domRows": 60,
+    "innerStart": "↑ Scroll up or click to load older messages\nI\nIntellect\n\nHRR message 15\n\n9月21日 22:28\nHRR message 16\n9月21日 22:29\nI\nIntell"
+  },
+  "afterAll": {
+    "sid": "hrr000000001",
+    "loaded": 75,
+    "uniqueUids": 75,
+    "firstUid": "local-sidecar-2bf797a8f47f-0",
+    "lastUid": "local-sidecar-2bf797a8f47f-74",
+    "firstContent": "HRR message 00",
+    "lastContent": "HRR message 74",
+    "truncated": false,
+    "oldestIdx": 0,
+    "indicatorText": null,
+    "indicatorPresent": false,
+    "domRows": 75,
+    "innerStart": "HRR message 00\n9月21日 22:13\nI\nIntellect\n\nHRR message 01\n\n9月21日 22:14\nHRR message 02\n9月21日 22:15\nI\nIntellect\n\nHRR message "
+  },
+  "messageRequests": [
+    {
+      "session_id": "hrr000000001",
+      "messages": "1",
+      "resolve_model": "0",
+      "msg_limit": "30"
+    },
+    {
+      "session_id": "hrr000000001",
+      "messages": "1",
+      "resolve_model": "0",
+      "msg_before_uid": "local-sidecar-2bf797a8f47f-45",
+      "msg_limit": "30"
+    },
+    {
+      "session_id": "hrr000000001",
+      "messages": "1",
+      "resolve_model": "0",
+      "msg_before_uid": "local-sidecar-2bf797a8f47f-15",
+      "msg_limit": "30"
+    }
+  ],
+  "checks": {
+    "initial30": true,
+    "firstOlder": true,
+    "all75": true,
+    "initialRequestUsesTailWindow": true,
+    "firstOlderRequestUsesUidCursor": true,
+    "secondOlderRequestUsesUidCursor": true
+  }
+}

@@ -1581,6 +1581,11 @@ class AIAgent:
             flush_from = max(start_idx, self._last_flushed_db_idx)
             to_flush = messages[flush_from:]
             if not to_flush:
+                # Nothing new to write.  If a previous flush already made the
+                # messages durable but its pending attempt commit failed, retry
+                # that commit here; otherwise leave pending attempts alone.
+                if messages and self._last_flushed_db_idx >= len(messages):
+                    self._commit_pending_tool_attempts_after_flush()
                 return
 
             # HP-402: batch-append path via Rust write merge queue.
@@ -1676,6 +1681,23 @@ class AIAgent:
             self._last_flushed_db_idx = len(messages)
         except Exception as e:
             logger.warning("Session DB append_message failed: %s", e)
+            return
+
+        self._commit_pending_tool_attempts_after_flush()
+
+    def _commit_pending_tool_attempts_after_flush(self) -> None:
+        """Commit R-04 attempt rows after their tool results were persisted.
+
+        Called only from the successful session-DB flush path.  Commit
+        failures (and any unexpected error) only log a warning and keep the
+        pending ids for a later retry; they never change the turn result or
+        the persisted messages.  With nothing pending this does no DB work.
+        """
+        try:
+            from agent.tool_attempts import commit_pending_tool_attempts
+            commit_pending_tool_attempts(self, db=self._session_db)
+        except Exception as exc:
+            logger.warning("Pending tool attempt commit failed: %s", exc)
 
     def _get_messages_up_to_last_assistant(self, messages: List[Dict]) -> List[Dict]:
         """
@@ -4580,19 +4602,21 @@ class AIAgent:
         """
         return self.api_mode != "codex_responses"
 
-    def _compress_context(self, messages: list, system_message: str, *, approx_tokens: int = None, task_id: str = "default", focus_topic: str = None, force: bool = False) -> tuple:
+    def _compress_context(self, messages: list, system_message: str, *, approx_tokens: int = None, task_id: str = "default", focus_topic: str = None, force: bool = False, trigger: Optional[str] = None) -> tuple:
         """Forwarder — see ``agent.conversation_compression.compress_context``.
 
         ``force=True`` is passed by the manual ``/compress`` slash command
         so users can bypass the summary-failure cooldown after an
         auto-compress abort.  Auto-compress callers use the default
-        ``force=False``.
+        ``force=False``.  ``trigger`` optionally labels the compaction
+        source (preflight/auto/overflow/manual) for the context-engine
+        outcome hook.
         """
         from agent.conversation_compression import compress_context
         return compress_context(
             self, messages, system_message,
             approx_tokens=approx_tokens, task_id=task_id, focus_topic=focus_topic,
-            force=force,
+            force=force, trigger=trigger,
         )
 
     def _set_tool_guardrail_halt(self, decision: ToolGuardrailDecision) -> None:

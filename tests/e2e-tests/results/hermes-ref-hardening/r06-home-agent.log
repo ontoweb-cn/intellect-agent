@@ -1,0 +1,277 @@
+2026-12-30 05:11:44,060 INFO gateway.memory_monitor: [MEMORY] baseline rss=36MB gc=(53, 5, 5) threads=1 uptime=0s
+2026-12-30 05:11:44,060 INFO gateway.memory_monitor: [MEMORY] Periodic memory monitoring started (interval: 300s)
+2026-12-30 05:11:44,260 INFO intellect_cli.plugins: Plugin 'browser-browser-use' registered browser provider: browser-use
+2026-12-30 05:11:44,262 INFO intellect_cli.plugins: Plugin 'browser-browserbase' registered browser provider: browserbase
+2026-12-30 05:11:44,263 INFO intellect_cli.plugins: Plugin 'browser-firecrawl' registered browser provider: firecrawl
+2026-12-30 05:11:44,265 INFO intellect_cli.plugins: Plugin 'fal' registered image_gen provider: fal
+2026-12-30 05:11:44,266 INFO intellect_cli.plugins: Plugin 'krea' registered image_gen provider: krea
+2026-12-30 05:11:44,266 INFO intellect_cli.plugins: Plugin 'openai' registered image_gen provider: openai
+2026-12-30 05:11:44,267 INFO intellect_cli.plugins: Plugin 'openai-codex' registered image_gen provider: openai-codex
+2026-12-30 05:11:44,268 INFO intellect_cli.plugins: Plugin 'xai' registered image_gen provider: xai
+2026-12-30 05:11:44,388 INFO intellect_cli.plugins: Plugin 'fal' registered video_gen provider: fal
+2026-12-30 05:11:44,389 INFO intellect_cli.plugins: Plugin 'xai' registered video_gen provider: xai
+2026-12-30 05:11:44,393 INFO intellect_cli.plugins: Plugin 'web-brave-free' registered web provider: brave-free
+2026-12-30 05:11:44,394 INFO intellect_cli.plugins: Plugin 'web-ddgs' registered web provider: ddgs
+2026-12-30 05:11:44,395 INFO intellect_cli.plugins: Plugin 'web-exa' registered web provider: exa
+2026-12-30 05:11:44,397 INFO intellect_cli.plugins: Plugin 'web-firecrawl' registered web provider: firecrawl
+2026-12-30 05:11:44,398 WARNING intellect_cli.plugins: Plugin 'web-keenable' has no register() function
+2026-12-30 05:11:44,400 INFO intellect_cli.plugins: Plugin 'web-parallel' registered web provider: parallel
+2026-12-30 05:11:44,401 INFO intellect_cli.plugins: Plugin 'web-searxng' registered web provider: searxng
+2026-12-30 05:11:44,404 INFO intellect_cli.plugins: Plugin 'web-tavily' registered web provider: tavily
+2026-12-30 05:11:44,405 INFO intellect_cli.plugins: Plugin 'web-xai' registered web provider: xai
+2026-12-30 05:11:44,406 WARNING intellect_cli.plugins: Plugin 'api-server-platform' has no register() function
+2026-12-30 05:11:44,406 WARNING intellect_cli.plugins: Plugin 'bluebubbles-platform' has no register() function
+2026-12-30 05:11:44,407 WARNING intellect_cli.plugins: Plugin 'dingtalk-platform' has no register() function
+2026-12-30 05:11:44,644 WARNING intellect_cli.plugins: Plugin 'email-platform' has no register() function
+2026-12-30 05:11:44,645 WARNING intellect_cli.plugins: Plugin 'feishu-platform' has no register() function
+2026-12-30 05:11:44,649 WARNING intellect_cli.plugins: Plugin 'homeassistant-platform' has no register() function
+2026-12-30 05:11:44,654 WARNING intellect_cli.plugins: Plugin 'matrix-platform' has no register() function
+2026-12-30 05:11:44,656 WARNING intellect_cli.plugins: Plugin 'msgraph-webhook-platform' has no register() function
+2026-12-30 05:11:44,658 WARNING intellect_cli.plugins: Plugin 'signal-platform' has no register() function
+2026-12-30 05:11:44,659 WARNING intellect_cli.plugins: Plugin 'slack-platform' has no register() function
+2026-12-30 05:11:44,659 WARNING intellect_cli.plugins: Plugin 'sms-platform' has no register() function
+2026-12-30 05:11:44,660 WARNING intellect_cli.plugins: Plugin 'team-bridge-platform' has no register() function
+2026-12-30 05:11:44,683 WARNING intellect_cli.plugins: Plugin 'telegram-platform' has no register() function
+2026-12-30 05:11:44,683 WARNING intellect_cli.plugins: Plugin 'webhook-platform' has no register() function
+2026-12-30 05:11:44,683 WARNING intellect_cli.plugins: Plugin 'wecom-platform' has no register() function
+2026-12-30 05:11:44,684 WARNING intellect_cli.plugins: Plugin 'weixin-platform' has no register() function
+2026-12-30 05:11:44,684 WARNING intellect_cli.plugins: Plugin 'whatsapp-platform' has no register() function
+2026-12-30 05:11:44,684 WARNING intellect_cli.plugins: Plugin 'whatsapp-cloud' has no register() function
+2026-12-30 05:11:44,685 WARNING intellect_cli.plugins: Plugin 'yuanbao-platform' has no register() function
+2026-12-30 05:11:44,685 INFO intellect_cli.plugins: Plugin discovery complete: 53 found, 28 enabled
+2026-12-30 05:11:44,801 INFO tools.tirith_security: tirith not found — downloading latest release for aarch64-apple-darwin...
+2026-12-30 05:11:45,629 INFO __main__: Starting Intellect Gateway...
+2026-12-30 05:11:45,630 INFO __main__: Session storage: /tmp/ia-r06-e2e-a1ymhn0j/iaint/sessions
+2026-12-30 05:11:45,631 INFO __main__: Agent budget: max_iterations=90 (agent.max_turns from config.yaml, or INTELLECT_MAX_ITERATIONS from .env, or default 90)
+2026-12-30 05:11:45,632 INFO __main__: Secret redaction: ENABLED (tool output, logs, and chat responses are scrubbed before delivery)
+2026-12-30 05:11:45,654 WARNING __main__: No messaging platforms enabled.
+2026-12-30 05:11:45,654 INFO __main__: Gateway will continue running for cron job execution.
+2026-12-30 05:11:45,659 INFO __main__: Channel directory built: 0 target(s)
+2026-12-30 05:11:45,661 INFO __main__: Press Ctrl+C to stop
+2026-12-30 05:11:45,665 INFO gateway.shutdown_watchdog: Gateway watchdog armed (heartbeat=5.0s stall=30.0s strikes=3)
+2026-12-30 05:11:45,717 INFO __main__: Cron ticker started (interval=60s)
+2026-12-30 05:11:46,268 INFO gateway.infrastructure_handlers: External drain ENGAGED — refusing new turns; 0 in-flight turn(s) will finish. Process stays up.
+2026-12-30 05:11:49,049 INFO gateway.infrastructure_handlers: External drain RELEASED — re-accepting new turns; gateway_state -> running.
+2026-12-30 05:11:49,405 INFO gateway.infrastructure_handlers: External drain ENGAGED — refusing new turns; 0 in-flight turn(s) will finish. Process stays up.
+2026-12-30 05:11:49,460 INFO gateway.shutdown_watchdog: Gateway watchdog shutdown floor armed: 35.0s (drain 5.0s + grace 30.0s)
+2026-12-30 05:11:49,461 INFO __main__: Stopping gateway for restart...
+2026-12-30 05:11:49,462 INFO __main__: Shutdown phase: notify_active_sessions done at +0.00s
+2026-12-30 05:11:49,464 INFO __main__: Shutdown phase: drain done at +0.00s (drain took 0.00s, timed_out=False, active_at_start=0, active_now=0)
+2026-12-30 05:11:49,464 INFO __main__: Shutdown phase: all adapters disconnected at +0.00s
+2026-12-30 05:11:49,513 INFO __main__: Shutdown phase: final-cleanup tool kill done at +0.05s
+2026-12-30 05:11:49,515 INFO __main__: Shutdown phase: SessionDB close done at +0.05s
+2026-12-30 05:11:49,516 INFO __main__: Gateway stopped (total teardown 0.05s)
+2026-12-30 05:11:49,516 INFO __main__: Cron ticker stopped
+2026-12-30 05:11:49,516 INFO gateway.memory_monitor: [MEMORY] shutdown rss=123MB gc=(129, 10, 7) threads=6 uptime=5s
+2026-12-30 05:11:49,517 INFO gateway.memory_monitor: [MEMORY] Periodic memory monitoring stopped
+2026-12-30 05:11:50,530 INFO intellect_cli.plugins: Plugin 'browser-browser-use' registered browser provider: browser-use
+2026-12-30 05:11:50,530 INFO intellect_cli.plugins: Plugin 'browser-browserbase' registered browser provider: browserbase
+2026-12-30 05:11:50,531 INFO intellect_cli.plugins: Plugin 'browser-firecrawl' registered browser provider: firecrawl
+2026-12-30 05:11:50,531 INFO intellect_cli.plugins: Plugin 'fal' registered image_gen provider: fal
+2026-12-30 05:11:50,532 INFO intellect_cli.plugins: Plugin 'krea' registered image_gen provider: krea
+2026-12-30 05:11:50,532 INFO intellect_cli.plugins: Plugin 'openai' registered image_gen provider: openai
+2026-12-30 05:11:50,532 INFO intellect_cli.plugins: Plugin 'openai-codex' registered image_gen provider: openai-codex
+2026-12-30 05:11:50,533 INFO intellect_cli.plugins: Plugin 'xai' registered image_gen provider: xai
+2026-12-30 05:11:50,574 INFO intellect_cli.plugins: Plugin 'fal' registered video_gen provider: fal
+2026-12-30 05:11:50,574 INFO intellect_cli.plugins: Plugin 'xai' registered video_gen provider: xai
+2026-12-30 05:11:50,575 INFO intellect_cli.plugins: Plugin 'web-brave-free' registered web provider: brave-free
+2026-12-30 05:11:50,576 INFO intellect_cli.plugins: Plugin 'web-ddgs' registered web provider: ddgs
+2026-12-30 05:11:50,577 INFO intellect_cli.plugins: Plugin 'web-exa' registered web provider: exa
+2026-12-30 05:11:50,577 INFO intellect_cli.plugins: Plugin 'web-firecrawl' registered web provider: firecrawl
+2026-12-30 05:11:50,578 WARNING intellect_cli.plugins: Plugin 'web-keenable' has no register() function
+2026-12-30 05:11:50,579 INFO intellect_cli.plugins: Plugin 'web-parallel' registered web provider: parallel
+2026-12-30 05:11:50,580 INFO intellect_cli.plugins: Plugin 'web-searxng' registered web provider: searxng
+2026-12-30 05:11:50,580 INFO intellect_cli.plugins: Plugin 'web-tavily' registered web provider: tavily
+2026-12-30 05:11:50,581 INFO intellect_cli.plugins: Plugin 'web-xai' registered web provider: xai
+2026-12-30 05:11:50,581 WARNING intellect_cli.plugins: Plugin 'api-server-platform' has no register() function
+2026-12-30 05:11:50,581 WARNING intellect_cli.plugins: Plugin 'bluebubbles-platform' has no register() function
+2026-12-30 05:11:50,581 WARNING intellect_cli.plugins: Plugin 'dingtalk-platform' has no register() function
+2026-12-30 05:11:50,752 WARNING intellect_cli.plugins: Plugin 'email-platform' has no register() function
+2026-12-30 05:11:50,752 WARNING intellect_cli.plugins: Plugin 'feishu-platform' has no register() function
+2026-12-30 05:11:50,756 WARNING intellect_cli.plugins: Plugin 'homeassistant-platform' has no register() function
+2026-12-30 05:11:50,761 WARNING intellect_cli.plugins: Plugin 'matrix-platform' has no register() function
+2026-12-30 05:11:50,763 WARNING intellect_cli.plugins: Plugin 'msgraph-webhook-platform' has no register() function
+2026-12-30 05:11:50,764 WARNING intellect_cli.plugins: Plugin 'signal-platform' has no register() function
+2026-12-30 05:11:50,764 WARNING intellect_cli.plugins: Plugin 'slack-platform' has no register() function
+2026-12-30 05:11:50,765 WARNING intellect_cli.plugins: Plugin 'sms-platform' has no register() function
+2026-12-30 05:11:50,765 WARNING intellect_cli.plugins: Plugin 'team-bridge-platform' has no register() function
+2026-12-30 05:11:50,786 WARNING intellect_cli.plugins: Plugin 'telegram-platform' has no register() function
+2026-12-30 05:11:50,786 WARNING intellect_cli.plugins: Plugin 'webhook-platform' has no register() function
+2026-12-30 05:11:50,787 WARNING intellect_cli.plugins: Plugin 'wecom-platform' has no register() function
+2026-12-30 05:11:50,787 WARNING intellect_cli.plugins: Plugin 'weixin-platform' has no register() function
+2026-12-30 05:11:50,788 WARNING intellect_cli.plugins: Plugin 'whatsapp-platform' has no register() function
+2026-12-30 05:11:50,789 WARNING intellect_cli.plugins: Plugin 'whatsapp-cloud' has no register() function
+2026-12-30 05:11:50,790 WARNING intellect_cli.plugins: Plugin 'yuanbao-platform' has no register() function
+2026-12-30 05:11:50,790 INFO intellect_cli.plugins: Plugin discovery complete: 53 found, 28 enabled
+2026-12-30 05:11:51,049 INFO gateway.memory_monitor: [MEMORY] baseline rss=81MB gc=(167, 8, 7) threads=1 uptime=0s
+2026-12-30 05:11:51,049 INFO gateway.memory_monitor: [MEMORY] Periodic memory monitoring started (interval: 300s)
+2026-12-30 05:11:51,094 INFO tools.tirith_security: tirith not found — downloading latest release for aarch64-apple-darwin...
+2026-12-30 05:11:51,124 INFO gateway.infrastructure_handlers: External drain ENGAGED — refusing new turns; 0 in-flight turn(s) will finish. Process stays up.
+2026-12-30 05:11:52,028 INFO gateway.run: Starting Intellect Gateway...
+2026-12-30 05:11:52,028 INFO gateway.run: Session storage: /tmp/ia-r06-e2e-a1ymhn0j/iaint/sessions
+2026-12-30 05:11:52,030 INFO gateway.run: External drain marker present at startup — new turns will be refused until cancelled
+2026-12-30 05:11:52,031 INFO gateway.run: Agent budget: max_iterations=90 (agent.max_turns from config.yaml, or INTELLECT_MAX_ITERATIONS from .env, or default 90)
+2026-12-30 05:11:52,031 INFO gateway.run: Secret redaction: ENABLED (tool output, logs, and chat responses are scrubbed before delivery)
+2026-12-30 05:11:52,048 INFO gateway.run: Previous gateway exited cleanly — skipping session suspension
+2026-12-30 05:11:52,048 WARNING gateway.run: No messaging platforms enabled.
+2026-12-30 05:11:52,048 INFO gateway.run: Gateway will continue running for cron job execution.
+2026-12-30 05:11:52,062 INFO gateway.run: Channel directory built: 0 target(s)
+2026-12-30 05:11:52,065 INFO gateway.run: Press Ctrl+C to stop
+2026-12-30 05:11:52,066 INFO gateway.shutdown_watchdog: Gateway watchdog armed (heartbeat=5.0s stall=30.0s strikes=3)
+2026-12-30 05:11:52,118 INFO gateway.run: Cron ticker started (interval=60s)
+2026-12-30 05:11:52,120 INFO gateway.run: External drain active — pausing cron ticker (in-flight cron runs are not interrupted)
+2026-12-30 05:11:52,186 INFO gateway.infrastructure_handlers: External drain RELEASED — re-accepting new turns; gateway_state -> running.
+2026-12-30 05:11:52,250 INFO gateway.run: Received SIGTERM — initiating shutdown
+2026-12-30 05:11:52,251 WARNING gateway.run: Shutdown context: signal=SIGTERM under_systemd=yes parent_pid=1 parent_name=? loadavg_1m=17.43 parent_cmdline='(unknown)'
+2026-12-30 05:11:52,257 INFO gateway.shutdown_watchdog: Gateway watchdog shutdown floor armed: 35.0s (drain 5.0s + grace 30.0s)
+2026-12-30 05:11:52,258 INFO gateway.run: Stopping gateway...
+2026-12-30 05:11:52,259 INFO gateway.run: Shutdown phase: notify_active_sessions done at +0.00s
+2026-12-30 05:11:52,262 INFO gateway.run: Shutdown phase: drain done at +0.00s (drain took 0.00s, timed_out=False, active_at_start=0, active_now=0)
+2026-12-30 05:11:52,263 INFO gateway.run: Shutdown phase: all adapters disconnected at +0.00s
+2026-12-30 05:11:52,303 INFO gateway.run: Shutdown phase: final-cleanup tool kill done at +0.04s
+2026-12-30 05:11:52,306 INFO gateway.run: Shutdown phase: SessionDB close done at +0.05s
+2026-12-30 05:11:52,308 INFO gateway.run: Gateway stopped (total teardown 0.05s)
+2026-12-30 05:11:52,308 INFO gateway.run: Cron ticker stopped
+2026-12-30 05:11:52,308 INFO gateway.memory_monitor: [MEMORY] shutdown rss=125MB gc=(397, 6, 9) threads=6 uptime=1s
+2026-12-30 05:11:52,309 INFO gateway.memory_monitor: [MEMORY] Periodic memory monitoring stopped
+2026-12-30 05:11:52,309 INFO gateway.run: Exiting with code 1 (signal-initiated shutdown without restart request) so systemd Restart=on-failure can revive the gateway.
+2026-12-30 05:11:53,340 INFO gateway.memory_monitor: [MEMORY] baseline rss=35MB gc=(53, 5, 5) threads=1 uptime=0s
+2026-12-30 05:11:53,340 INFO gateway.memory_monitor: [MEMORY] Periodic memory monitoring started (interval: 300s)
+2026-12-30 05:11:53,501 INFO intellect_cli.plugins: Plugin 'browser-browser-use' registered browser provider: browser-use
+2026-12-30 05:11:53,501 INFO intellect_cli.plugins: Plugin 'browser-browserbase' registered browser provider: browserbase
+2026-12-30 05:11:53,502 INFO intellect_cli.plugins: Plugin 'browser-firecrawl' registered browser provider: firecrawl
+2026-12-30 05:11:53,502 INFO intellect_cli.plugins: Plugin 'fal' registered image_gen provider: fal
+2026-12-30 05:11:53,503 INFO intellect_cli.plugins: Plugin 'krea' registered image_gen provider: krea
+2026-12-30 05:11:53,503 INFO intellect_cli.plugins: Plugin 'openai' registered image_gen provider: openai
+2026-12-30 05:11:53,503 INFO intellect_cli.plugins: Plugin 'openai-codex' registered image_gen provider: openai-codex
+2026-12-30 05:11:53,504 INFO intellect_cli.plugins: Plugin 'xai' registered image_gen provider: xai
+2026-12-30 05:11:53,590 INFO intellect_cli.plugins: Plugin 'fal' registered video_gen provider: fal
+2026-12-30 05:11:53,591 INFO intellect_cli.plugins: Plugin 'xai' registered video_gen provider: xai
+2026-12-30 05:11:53,595 INFO intellect_cli.plugins: Plugin 'web-brave-free' registered web provider: brave-free
+2026-12-30 05:11:53,596 INFO intellect_cli.plugins: Plugin 'web-ddgs' registered web provider: ddgs
+2026-12-30 05:11:53,597 INFO intellect_cli.plugins: Plugin 'web-exa' registered web provider: exa
+2026-12-30 05:11:53,598 INFO intellect_cli.plugins: Plugin 'web-firecrawl' registered web provider: firecrawl
+2026-12-30 05:11:53,598 WARNING intellect_cli.plugins: Plugin 'web-keenable' has no register() function
+2026-12-30 05:11:53,599 INFO intellect_cli.plugins: Plugin 'web-parallel' registered web provider: parallel
+2026-12-30 05:11:53,599 INFO intellect_cli.plugins: Plugin 'web-searxng' registered web provider: searxng
+2026-12-30 05:11:53,600 INFO intellect_cli.plugins: Plugin 'web-tavily' registered web provider: tavily
+2026-12-30 05:11:53,601 INFO intellect_cli.plugins: Plugin 'web-xai' registered web provider: xai
+2026-12-30 05:11:53,601 WARNING intellect_cli.plugins: Plugin 'api-server-platform' has no register() function
+2026-12-30 05:11:53,602 WARNING intellect_cli.plugins: Plugin 'bluebubbles-platform' has no register() function
+2026-12-30 05:11:53,602 WARNING intellect_cli.plugins: Plugin 'dingtalk-platform' has no register() function
+2026-12-30 05:11:53,775 WARNING intellect_cli.plugins: Plugin 'email-platform' has no register() function
+2026-12-30 05:11:53,776 WARNING intellect_cli.plugins: Plugin 'feishu-platform' has no register() function
+2026-12-30 05:11:53,779 WARNING intellect_cli.plugins: Plugin 'homeassistant-platform' has no register() function
+2026-12-30 05:11:53,782 WARNING intellect_cli.plugins: Plugin 'matrix-platform' has no register() function
+2026-12-30 05:11:53,783 WARNING intellect_cli.plugins: Plugin 'msgraph-webhook-platform' has no register() function
+2026-12-30 05:11:53,783 WARNING intellect_cli.plugins: Plugin 'signal-platform' has no register() function
+2026-12-30 05:11:53,784 WARNING intellect_cli.plugins: Plugin 'slack-platform' has no register() function
+2026-12-30 05:11:53,784 WARNING intellect_cli.plugins: Plugin 'sms-platform' has no register() function
+2026-12-30 05:11:53,784 WARNING intellect_cli.plugins: Plugin 'team-bridge-platform' has no register() function
+2026-12-30 05:11:53,800 WARNING intellect_cli.plugins: Plugin 'telegram-platform' has no register() function
+2026-12-30 05:11:53,801 WARNING intellect_cli.plugins: Plugin 'webhook-platform' has no register() function
+2026-12-30 05:11:53,801 WARNING intellect_cli.plugins: Plugin 'wecom-platform' has no register() function
+2026-12-30 05:11:53,802 WARNING intellect_cli.plugins: Plugin 'weixin-platform' has no register() function
+2026-12-30 05:11:53,802 WARNING intellect_cli.plugins: Plugin 'whatsapp-platform' has no register() function
+2026-12-30 05:11:53,802 WARNING intellect_cli.plugins: Plugin 'whatsapp-cloud' has no register() function
+2026-12-30 05:11:53,802 WARNING intellect_cli.plugins: Plugin 'yuanbao-platform' has no register() function
+2026-12-30 05:11:53,803 INFO intellect_cli.plugins: Plugin discovery complete: 53 found, 28 enabled
+2026-12-30 05:11:53,860 INFO tools.tirith_security: tirith not found — downloading latest release for aarch64-apple-darwin...
+2026-12-30 05:11:54,458 INFO __main__: Starting Intellect Gateway...
+2026-12-30 05:11:54,458 INFO __main__: Session storage: /tmp/ia-r06-e2e-a1ymhn0j/iaint/sessions
+2026-12-30 05:11:54,459 INFO __main__: Agent budget: max_iterations=90 (agent.max_turns from config.yaml, or INTELLECT_MAX_ITERATIONS from .env, or default 90)
+2026-12-30 05:11:54,459 INFO __main__: Secret redaction: ENABLED (tool output, logs, and chat responses are scrubbed before delivery)
+2026-12-30 05:11:54,468 INFO __main__: Previous gateway exited cleanly — skipping session suspension
+2026-12-30 05:11:54,469 WARNING __main__: No messaging platforms enabled.
+2026-12-30 05:11:54,469 INFO __main__: Gateway will continue running for cron job execution.
+2026-12-30 05:11:54,472 INFO __main__: Channel directory built: 0 target(s)
+2026-12-30 05:11:54,473 INFO __main__: Press Ctrl+C to stop
+2026-12-30 05:11:54,473 INFO gateway.shutdown_watchdog: Gateway watchdog armed (heartbeat=5.0s stall=30.0s strikes=3)
+2026-12-30 05:11:54,502 INFO __main__: Cron ticker started (interval=60s)
+2026-12-30 05:11:54,940 INFO gateway.infrastructure_handlers: External drain ENGAGED — refusing new turns; 0 in-flight turn(s) will finish. Process stays up.
+2026-12-30 05:11:54,982 INFO gateway.drain_control: drain-control: cleared stale marker owned by dead process (pid=67322)
+2026-12-30 05:11:55,377 INFO gateway.infrastructure_handlers: External drain RELEASED — re-accepting new turns; gateway_state -> running.
+2026-12-30 05:11:55,395 INFO __main__: Received SIGTERM — initiating shutdown
+2026-12-30 05:11:55,396 WARNING __main__: Shutdown context: signal=SIGTERM under_systemd=no parent_pid=67150 parent_name=? loadavg_1m=17.08 parent_cmdline='(unknown)'
+2026-12-30 05:11:55,403 INFO gateway.shutdown_watchdog: Gateway watchdog shutdown floor armed: 35.0s (drain 5.0s + grace 30.0s)
+2026-12-30 05:11:55,404 INFO __main__: Stopping gateway...
+2026-12-30 05:11:55,404 INFO __main__: Shutdown phase: notify_active_sessions done at +0.00s
+2026-12-30 05:11:55,406 INFO __main__: Shutdown phase: drain done at +0.00s (drain took 0.00s, timed_out=False, active_at_start=0, active_now=0)
+2026-12-30 05:11:55,406 INFO __main__: Shutdown phase: all adapters disconnected at +0.00s
+2026-12-30 05:11:55,438 INFO __main__: Shutdown phase: final-cleanup tool kill done at +0.03s
+2026-12-30 05:11:55,440 INFO __main__: Shutdown phase: SessionDB close done at +0.04s
+2026-12-30 05:11:55,442 INFO __main__: Gateway stopped (total teardown 0.04s)
+2026-12-30 05:11:55,442 INFO __main__: Cron ticker stopped
+2026-12-30 05:11:55,442 INFO gateway.memory_monitor: [MEMORY] shutdown rss=122MB gc=(526, 10, 7) threads=6 uptime=2s
+2026-12-30 05:11:55,442 INFO gateway.memory_monitor: [MEMORY] Periodic memory monitoring stopped
+2026-12-30 05:11:55,443 INFO __main__: Exiting with code 1 (signal-initiated shutdown without restart request) so systemd Restart=on-failure can revive the gateway.
+2026-12-30 05:11:56,517 INFO gateway.memory_monitor: [MEMORY] baseline rss=36MB gc=(53, 5, 5) threads=1 uptime=0s
+2026-12-30 05:11:56,517 INFO gateway.memory_monitor: [MEMORY] Periodic memory monitoring started (interval: 300s)
+2026-12-30 05:11:56,672 INFO intellect_cli.plugins: Plugin 'browser-browser-use' registered browser provider: browser-use
+2026-12-30 05:11:56,672 INFO intellect_cli.plugins: Plugin 'browser-browserbase' registered browser provider: browserbase
+2026-12-30 05:11:56,673 INFO intellect_cli.plugins: Plugin 'browser-firecrawl' registered browser provider: firecrawl
+2026-12-30 05:11:56,673 INFO intellect_cli.plugins: Plugin 'fal' registered image_gen provider: fal
+2026-12-30 05:11:56,674 INFO intellect_cli.plugins: Plugin 'krea' registered image_gen provider: krea
+2026-12-30 05:11:56,674 INFO intellect_cli.plugins: Plugin 'openai' registered image_gen provider: openai
+2026-12-30 05:11:56,674 INFO intellect_cli.plugins: Plugin 'openai-codex' registered image_gen provider: openai-codex
+2026-12-30 05:11:56,675 INFO intellect_cli.plugins: Plugin 'xai' registered image_gen provider: xai
+2026-12-30 05:11:56,766 INFO intellect_cli.plugins: Plugin 'fal' registered video_gen provider: fal
+2026-12-30 05:11:56,767 INFO intellect_cli.plugins: Plugin 'xai' registered video_gen provider: xai
+2026-12-30 05:11:56,770 INFO intellect_cli.plugins: Plugin 'web-brave-free' registered web provider: brave-free
+2026-12-30 05:11:56,771 INFO intellect_cli.plugins: Plugin 'web-ddgs' registered web provider: ddgs
+2026-12-30 05:11:56,771 INFO intellect_cli.plugins: Plugin 'web-exa' registered web provider: exa
+2026-12-30 05:11:56,773 INFO intellect_cli.plugins: Plugin 'web-firecrawl' registered web provider: firecrawl
+2026-12-30 05:11:56,774 WARNING intellect_cli.plugins: Plugin 'web-keenable' has no register() function
+2026-12-30 05:11:56,776 INFO intellect_cli.plugins: Plugin 'web-parallel' registered web provider: parallel
+2026-12-30 05:11:56,777 INFO intellect_cli.plugins: Plugin 'web-searxng' registered web provider: searxng
+2026-12-30 05:11:56,778 INFO intellect_cli.plugins: Plugin 'web-tavily' registered web provider: tavily
+2026-12-30 05:11:56,779 INFO intellect_cli.plugins: Plugin 'web-xai' registered web provider: xai
+2026-12-30 05:11:56,779 WARNING intellect_cli.plugins: Plugin 'api-server-platform' has no register() function
+2026-12-30 05:11:56,780 WARNING intellect_cli.plugins: Plugin 'bluebubbles-platform' has no register() function
+2026-12-30 05:11:56,780 WARNING intellect_cli.plugins: Plugin 'dingtalk-platform' has no register() function
+2026-12-30 05:11:56,993 WARNING intellect_cli.plugins: Plugin 'email-platform' has no register() function
+2026-12-30 05:11:56,994 WARNING intellect_cli.plugins: Plugin 'feishu-platform' has no register() function
+2026-12-30 05:11:56,998 WARNING intellect_cli.plugins: Plugin 'homeassistant-platform' has no register() function
+2026-12-30 05:11:57,002 WARNING intellect_cli.plugins: Plugin 'matrix-platform' has no register() function
+2026-12-30 05:11:57,002 WARNING intellect_cli.plugins: Plugin 'msgraph-webhook-platform' has no register() function
+2026-12-30 05:11:57,003 WARNING intellect_cli.plugins: Plugin 'signal-platform' has no register() function
+2026-12-30 05:11:57,004 WARNING intellect_cli.plugins: Plugin 'slack-platform' has no register() function
+2026-12-30 05:11:57,004 WARNING intellect_cli.plugins: Plugin 'sms-platform' has no register() function
+2026-12-30 05:11:57,005 WARNING intellect_cli.plugins: Plugin 'team-bridge-platform' has no register() function
+2026-12-30 05:11:57,020 WARNING intellect_cli.plugins: Plugin 'telegram-platform' has no register() function
+2026-12-30 05:11:57,021 WARNING intellect_cli.plugins: Plugin 'webhook-platform' has no register() function
+2026-12-30 05:11:57,021 WARNING intellect_cli.plugins: Plugin 'wecom-platform' has no register() function
+2026-12-30 05:11:57,021 WARNING intellect_cli.plugins: Plugin 'weixin-platform' has no register() function
+2026-12-30 05:11:57,022 WARNING intellect_cli.plugins: Plugin 'whatsapp-platform' has no register() function
+2026-12-30 05:11:57,022 WARNING intellect_cli.plugins: Plugin 'whatsapp-cloud' has no register() function
+2026-12-30 05:11:57,022 WARNING intellect_cli.plugins: Plugin 'yuanbao-platform' has no register() function
+2026-12-30 05:11:57,022 INFO intellect_cli.plugins: Plugin discovery complete: 53 found, 28 enabled
+2026-12-30 05:11:57,096 INFO tools.tirith_security: tirith not found — downloading latest release for aarch64-apple-darwin...
+2026-12-30 05:11:57,118 INFO gateway.drain_control: drain-control: cleared stale marker owned by dead process (pid=67345)
+2026-12-30 05:11:57,656 INFO __main__: Starting Intellect Gateway...
+2026-12-30 05:11:57,656 INFO __main__: Session storage: /tmp/ia-r06-e2e-a1ymhn0j/iaint/sessions
+2026-12-30 05:11:57,657 INFO __main__: Agent budget: max_iterations=90 (agent.max_turns from config.yaml, or INTELLECT_MAX_ITERATIONS from .env, or default 90)
+2026-12-30 05:11:57,657 INFO __main__: Secret redaction: ENABLED (tool output, logs, and chat responses are scrubbed before delivery)
+2026-12-30 05:11:57,665 INFO __main__: Previous gateway exited cleanly — skipping session suspension
+2026-12-30 05:11:57,665 WARNING __main__: No messaging platforms enabled.
+2026-12-30 05:11:57,665 INFO __main__: Gateway will continue running for cron job execution.
+2026-12-30 05:11:57,667 INFO __main__: Channel directory built: 0 target(s)
+2026-12-30 05:11:57,669 INFO __main__: Press Ctrl+C to stop
+2026-12-30 05:11:57,669 INFO gateway.shutdown_watchdog: Gateway watchdog armed (heartbeat=5.0s stall=30.0s strikes=3)
+2026-12-30 05:11:57,695 INFO __main__: Cron ticker started (interval=60s)
+2026-12-30 05:11:58,255 INFO gateway.infrastructure_handlers: External drain ENGAGED — refusing new turns; 0 in-flight turn(s) will finish. Process stays up.
+2026-12-30 05:11:58,653 INFO gateway.infrastructure_handlers: External drain RELEASED — re-accepting new turns; gateway_state -> running.
+2026-12-30 05:11:58,703 INFO __main__: Received SIGTERM — initiating shutdown
+2026-12-30 05:11:58,704 WARNING __main__: Shutdown context: signal=SIGTERM under_systemd=no parent_pid=67150 parent_name=? loadavg_1m=17.08 parent_cmdline='(unknown)'
+2026-12-30 05:11:58,711 INFO gateway.shutdown_watchdog: Gateway watchdog shutdown floor armed: 35.0s (drain 5.0s + grace 30.0s)
+2026-12-30 05:11:58,712 INFO __main__: Stopping gateway...
+2026-12-30 05:11:58,712 INFO __main__: Shutdown phase: notify_active_sessions done at +0.00s
+2026-12-30 05:11:58,714 INFO __main__: Shutdown phase: drain done at +0.00s (drain took 0.00s, timed_out=False, active_at_start=0, active_now=0)
+2026-12-30 05:11:58,714 INFO __main__: Shutdown phase: all adapters disconnected at +0.00s
+2026-12-30 05:11:58,754 INFO __main__: Shutdown phase: final-cleanup tool kill done at +0.04s
+2026-12-30 05:11:58,756 INFO __main__: Shutdown phase: SessionDB close done at +0.04s
+2026-12-30 05:11:58,757 INFO __main__: Gateway stopped (total teardown 0.04s)
+2026-12-30 05:11:58,757 INFO __main__: Cron ticker stopped
+2026-12-30 05:11:58,758 INFO gateway.memory_monitor: [MEMORY] shutdown rss=123MB gc=(526, 10, 7) threads=6 uptime=2s
+2026-12-30 05:11:58,758 INFO gateway.memory_monitor: [MEMORY] Periodic memory monitoring stopped
+2026-12-30 05:11:58,758 INFO __main__: Exiting with code 1 (signal-initiated shutdown without restart request) so systemd Restart=on-failure can revive the gateway.

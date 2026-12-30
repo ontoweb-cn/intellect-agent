@@ -1,0 +1,58 @@
+2026-12-30 05:11:44,060 INFO gateway.memory_monitor: [MEMORY] baseline rss=36MB gc=(53, 5, 5) threads=1 uptime=0s
+2026-12-30 05:11:44,060 INFO gateway.memory_monitor: [MEMORY] Periodic memory monitoring started (interval: 300s)
+2026-12-30 05:11:45,665 INFO gateway.shutdown_watchdog: Gateway watchdog armed (heartbeat=5.0s stall=30.0s strikes=3)
+2026-12-30 05:11:46,268 INFO gateway.infrastructure_handlers: External drain ENGAGED — refusing new turns; 0 in-flight turn(s) will finish. Process stays up.
+2026-12-30 05:11:49,049 INFO gateway.infrastructure_handlers: External drain RELEASED — re-accepting new turns; gateway_state -> running.
+2026-12-30 05:11:49,405 INFO gateway.infrastructure_handlers: External drain ENGAGED — refusing new turns; 0 in-flight turn(s) will finish. Process stays up.
+2026-12-30 05:11:49,460 INFO gateway.shutdown_watchdog: Gateway watchdog shutdown floor armed: 35.0s (drain 5.0s + grace 30.0s)
+2026-12-30 05:11:49,516 INFO gateway.memory_monitor: [MEMORY] shutdown rss=123MB gc=(129, 10, 7) threads=6 uptime=5s
+2026-12-30 05:11:49,517 INFO gateway.memory_monitor: [MEMORY] Periodic memory monitoring stopped
+2026-12-30 05:11:51,049 INFO gateway.memory_monitor: [MEMORY] baseline rss=81MB gc=(167, 8, 7) threads=1 uptime=0s
+2026-12-30 05:11:51,049 INFO gateway.memory_monitor: [MEMORY] Periodic memory monitoring started (interval: 300s)
+2026-12-30 05:11:51,124 INFO gateway.infrastructure_handlers: External drain ENGAGED — refusing new turns; 0 in-flight turn(s) will finish. Process stays up.
+2026-12-30 05:11:52,028 INFO gateway.run: Starting Intellect Gateway...
+2026-12-30 05:11:52,028 INFO gateway.run: Session storage: /tmp/ia-r06-e2e-a1ymhn0j/iaint/sessions
+2026-12-30 05:11:52,030 INFO gateway.run: External drain marker present at startup — new turns will be refused until cancelled
+2026-12-30 05:11:52,031 INFO gateway.run: Agent budget: max_iterations=90 (agent.max_turns from config.yaml, or INTELLECT_MAX_ITERATIONS from .env, or default 90)
+2026-12-30 05:11:52,031 INFO gateway.run: Secret redaction: ENABLED (tool output, logs, and chat responses are scrubbed before delivery)
+2026-12-30 05:11:52,048 INFO gateway.run: Previous gateway exited cleanly — skipping session suspension
+2026-12-30 05:11:52,048 WARNING gateway.run: No messaging platforms enabled.
+2026-12-30 05:11:52,048 INFO gateway.run: Gateway will continue running for cron job execution.
+2026-12-30 05:11:52,062 INFO gateway.run: Channel directory built: 0 target(s)
+2026-12-30 05:11:52,065 INFO gateway.run: Press Ctrl+C to stop
+2026-12-30 05:11:52,066 INFO gateway.shutdown_watchdog: Gateway watchdog armed (heartbeat=5.0s stall=30.0s strikes=3)
+2026-12-30 05:11:52,118 INFO gateway.run: Cron ticker started (interval=60s)
+2026-12-30 05:11:52,120 INFO gateway.run: External drain active — pausing cron ticker (in-flight cron runs are not interrupted)
+2026-12-30 05:11:52,186 INFO gateway.infrastructure_handlers: External drain RELEASED — re-accepting new turns; gateway_state -> running.
+2026-12-30 05:11:52,250 INFO gateway.run: Received SIGTERM — initiating shutdown
+2026-12-30 05:11:52,251 WARNING gateway.run: Shutdown context: signal=SIGTERM under_systemd=yes parent_pid=1 parent_name=? loadavg_1m=17.43 parent_cmdline='(unknown)'
+2026-12-30 05:11:52,257 INFO gateway.shutdown_watchdog: Gateway watchdog shutdown floor armed: 35.0s (drain 5.0s + grace 30.0s)
+2026-12-30 05:11:52,258 INFO gateway.run: Stopping gateway...
+2026-12-30 05:11:52,259 INFO gateway.run: Shutdown phase: notify_active_sessions done at +0.00s
+2026-12-30 05:11:52,262 INFO gateway.run: Shutdown phase: drain done at +0.00s (drain took 0.00s, timed_out=False, active_at_start=0, active_now=0)
+2026-12-30 05:11:52,263 INFO gateway.run: Shutdown phase: all adapters disconnected at +0.00s
+2026-12-30 05:11:52,303 INFO gateway.run: Shutdown phase: final-cleanup tool kill done at +0.04s
+2026-12-30 05:11:52,306 INFO gateway.run: Shutdown phase: SessionDB close done at +0.05s
+2026-12-30 05:11:52,308 INFO gateway.run: Gateway stopped (total teardown 0.05s)
+2026-12-30 05:11:52,308 INFO gateway.run: Cron ticker stopped
+2026-12-30 05:11:52,308 INFO gateway.memory_monitor: [MEMORY] shutdown rss=125MB gc=(397, 6, 9) threads=6 uptime=1s
+2026-12-30 05:11:52,309 INFO gateway.memory_monitor: [MEMORY] Periodic memory monitoring stopped
+2026-12-30 05:11:52,309 INFO gateway.run: Exiting with code 1 (signal-initiated shutdown without restart request) so systemd Restart=on-failure can revive the gateway.
+2026-12-30 05:11:53,340 INFO gateway.memory_monitor: [MEMORY] baseline rss=35MB gc=(53, 5, 5) threads=1 uptime=0s
+2026-12-30 05:11:53,340 INFO gateway.memory_monitor: [MEMORY] Periodic memory monitoring started (interval: 300s)
+2026-12-30 05:11:54,473 INFO gateway.shutdown_watchdog: Gateway watchdog armed (heartbeat=5.0s stall=30.0s strikes=3)
+2026-12-30 05:11:54,940 INFO gateway.infrastructure_handlers: External drain ENGAGED — refusing new turns; 0 in-flight turn(s) will finish. Process stays up.
+2026-12-30 05:11:54,982 INFO gateway.drain_control: drain-control: cleared stale marker owned by dead process (pid=67322)
+2026-12-30 05:11:55,377 INFO gateway.infrastructure_handlers: External drain RELEASED — re-accepting new turns; gateway_state -> running.
+2026-12-30 05:11:55,403 INFO gateway.shutdown_watchdog: Gateway watchdog shutdown floor armed: 35.0s (drain 5.0s + grace 30.0s)
+2026-12-30 05:11:55,442 INFO gateway.memory_monitor: [MEMORY] shutdown rss=122MB gc=(526, 10, 7) threads=6 uptime=2s
+2026-12-30 05:11:55,442 INFO gateway.memory_monitor: [MEMORY] Periodic memory monitoring stopped
+2026-12-30 05:11:56,517 INFO gateway.memory_monitor: [MEMORY] baseline rss=36MB gc=(53, 5, 5) threads=1 uptime=0s
+2026-12-30 05:11:56,517 INFO gateway.memory_monitor: [MEMORY] Periodic memory monitoring started (interval: 300s)
+2026-12-30 05:11:57,118 INFO gateway.drain_control: drain-control: cleared stale marker owned by dead process (pid=67345)
+2026-12-30 05:11:57,669 INFO gateway.shutdown_watchdog: Gateway watchdog armed (heartbeat=5.0s stall=30.0s strikes=3)
+2026-12-30 05:11:58,255 INFO gateway.infrastructure_handlers: External drain ENGAGED — refusing new turns; 0 in-flight turn(s) will finish. Process stays up.
+2026-12-30 05:11:58,653 INFO gateway.infrastructure_handlers: External drain RELEASED — re-accepting new turns; gateway_state -> running.
+2026-12-30 05:11:58,711 INFO gateway.shutdown_watchdog: Gateway watchdog shutdown floor armed: 35.0s (drain 5.0s + grace 30.0s)
+2026-12-30 05:11:58,758 INFO gateway.memory_monitor: [MEMORY] shutdown rss=123MB gc=(526, 10, 7) threads=6 uptime=2s
+2026-12-30 05:11:58,758 INFO gateway.memory_monitor: [MEMORY] Periodic memory monitoring stopped

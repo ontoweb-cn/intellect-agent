@@ -8,8 +8,10 @@ import copy
 import inspect
 import io
 import gzip
+import hashlib
 import json
 import logging
+import math
 import os
 import queue
 import re
@@ -24,6 +26,7 @@ import uuid
 import re
 from pathlib import Path
 from contextlib import closing
+from typing import Optional
 from urllib.parse import parse_qs, urlsplit
 from api.agent_sessions import (
     MESSAGING_SOURCES,
@@ -987,6 +990,7 @@ from api.helpers import (
     _sanitize_error,
     redact_session_data,
     _redact_text,
+    _might_contain_sensitive_text,
     _CLIENT_DISCONNECT_ERRORS,
 )
 from api.agent_health import build_agent_health_payload
@@ -2273,32 +2277,344 @@ def _message_window_for_display(messages, msg_limit=None, msg_before=None) -> tu
     return window, start_idx
 
 
-def _merged_session_messages_for_display(session, cli_messages=None) -> list:
+_SAFE_SIDECAR_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_MESSAGE_UID_MAX_LENGTH = 128
+_MESSAGE_UID_ERROR_ECHO_MAX = 64
+_MESSAGE_UID_HASH_PREFIX = "local-uid-"
+
+
+def _sanitize_existing_message_uid(raw_uid: object) -> str:
+    """Return a URL/redaction-safe UID for a pre-existing ``message_uid``.
+
+    State.db row ids and R-07 generated UIDs are already safe and pass
+    through unchanged.  Unsafe/overlong/sensitive-looking values are hashed
+    into a fixed safe token so response redaction can never rewrite the
+    returned UID (which would make subsequent ``msg_before_uid`` cursors point
+    at a value the server no longer matches).
+    """
+    text = str(raw_uid).strip()
+    if (
+        _SAFE_SIDECAR_ID_RE.fullmatch(text)
+        and len(text) <= _MESSAGE_UID_MAX_LENGTH
+        and not _might_contain_sensitive_text(text)
+    ):
+        return text
+    digest = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:24]
+    return _MESSAGE_UID_HASH_PREFIX + digest
+
+
+def _safe_message_uid_echo(uid: object) -> str:
+    """Bounded, printable rendering of a client-supplied UID for error text."""
+    text = "".join(ch if ch.isprintable() else " " for ch in str(uid)).strip()
+    if len(text) > _MESSAGE_UID_ERROR_ECHO_MAX:
+        return text[:_MESSAGE_UID_ERROR_ECHO_MAX] + "...(truncated)"
+    return text
+
+
+def _bounded_generated_message_uid(candidate: str) -> str:
+    """Keep generated/suffixed UIDs inside the safe charset and length cap."""
+    if (
+        _SAFE_SIDECAR_ID_RE.fullmatch(candidate)
+        and len(candidate) <= _MESSAGE_UID_MAX_LENGTH
+        and not _might_contain_sensitive_text(candidate)
+    ):
+        return candidate
+    digest = hashlib.sha256(candidate.encode("utf-8", "replace")).hexdigest()[:24]
+    return _MESSAGE_UID_HASH_PREFIX + digest
+
+
+def _stable_message_identity_uid_base(message: dict) -> Optional[str]:
+    """Return the deterministic UID base for an explicit message identity.
+
+    State.db rows already carry their persisted row id as ``message_uid``.
+    Sidecar/legacy rows with an explicit ``id``/``message_id`` keep that
+    identity-based UID (unchanged by later content edits).  Returns ``None``
+    when the message has no explicit identity; such rows use positional UIDs
+    assigned by :func:`_assign_stable_message_uids`.
+    """
+    identity = message.get("id")
+    if identity in (None, ""):
+        identity = message.get("message_id")
+    if identity in (None, ""):
+        return None
+    raw_identity = str(identity)
+    candidate = "local-id-" + raw_identity
+    # Readable ids are kept verbatim, but only when they are URL-safe and
+    # cannot be rewritten by response redaction (a mutated UID would break
+    # subsequent msg_before_uid lookups). Otherwise hash the id.
+    if (
+        _SAFE_SIDECAR_ID_RE.fullmatch(raw_identity)
+        and len(candidate) <= _MESSAGE_UID_MAX_LENGTH
+        and not _might_contain_sensitive_text(candidate)
+    ):
+        return candidate
+    digest = hashlib.sha256(raw_identity.encode("utf-8", "replace")).hexdigest()[:24]
+    return "local-id-" + digest
+
+
+def _message_uid_session_token(session_id) -> str:
+    """Opaque, URL/redaction-safe session discriminator for positional UIDs."""
+    raw = str(session_id) if session_id is not None else ""
+    return hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()[:12]
+
+
+def _positional_message_uid(session_token: str, origin: str, index: int) -> str:
+    """Build a position-based UID for a message without explicit identity.
+
+    Sidecar rows use the raw index within the session's sidecar ``messages``
+    array; generic fallback rows use their index in the transcript handed to
+    :func:`_assign_stable_message_uids`.  Position-based UIDs stay unchanged
+    when an existing message's content/timestamp/tool fields are edited in
+    place, when the transcript is truncated from the tail, and when new
+    messages are appended.  Inserting, deleting from the middle/front, or
+    reordering messages shifts later positions and therefore their UIDs.
+    """
+    prefix = "local-sidecar" if origin == "sidecar" else "local-pos"
+    return f"{prefix}-{session_token}-{index}"
+
+
+def _assign_stable_message_uids(
+    messages,
+    *,
+    session_id=None,
+    origin: str = "message",
+) -> list:
+    """Return message copies with a stable ``message_uid`` attached to each.
+
+    Existing safe UIDs (state.db row ids, pre-assigned values) are preserved;
+    unsafe/overlong/sensitive-looking existing UIDs are hashed into a safe
+    token.  Duplicate existing UIDs receive deterministic ``-N`` suffixes so
+    every returned message has a unique cursor target.  Messages with an
+    explicit ``id``/``message_id`` keep their identity-based UID.  Messages
+    without any identity get a position-based UID that does not depend on
+    mutable content/timestamp/tool fields, so in-place edits do not invalidate
+    an existing ``msg_before_uid`` cursor.  The source message dicts are never
+    mutated.
+
+    Stability scope for positional UIDs: repeated reads, in-place edits of a
+    message's fields, tail truncation, and appends are stable.  Insertions,
+    deletions from the middle/front, or reordering shift subsequent positions
+    (the documented boundary of pure-read positional identity).  Because no
+    tombstone is persisted, a tail-truncated position can later be re-used by
+    a newly appended message.
+    """
+    items = list(messages or [])
+    session_token = _message_uid_session_token(session_id)
+    result = []
+    existing_uid_by_index: dict[int, str] = {}
+    reserved_uids: set[str] = set()
+    for index, raw in enumerate(items):
+        if not isinstance(raw, dict):
+            continue
+        existing = raw.get("message_uid")
+        if existing in (None, ""):
+            continue
+        if not str(existing).strip():
+            continue
+        sanitized = _sanitize_existing_message_uid(existing)
+        existing_uid_by_index[index] = sanitized
+        reserved_uids.add(sanitized)
+    used_uids: set[str] = set()
+    occurrence_by_base: dict[str, int] = {}
+    duplicate_suffix_by_base: dict[str, int] = {}
+    for index, raw in enumerate(items):
+        if not isinstance(raw, dict):
+            result.append(raw)
+            continue
+        msg = dict(raw)
+        existing_uid = existing_uid_by_index.get(index)
+        if existing_uid:
+            base = existing_uid
+            candidate = _bounded_generated_message_uid(base)
+            if candidate in used_uids:
+                suffix = duplicate_suffix_by_base.get(base, 1) + 1
+                candidate = _bounded_generated_message_uid(f"{base}-{suffix}")
+                while candidate in used_uids or candidate in reserved_uids:
+                    suffix += 1
+                    candidate = _bounded_generated_message_uid(f"{base}-{suffix}")
+                duplicate_suffix_by_base[base] = suffix
+            used_uids.add(candidate)
+            msg["message_uid"] = candidate
+            result.append(msg)
+            continue
+        identity_base = _stable_message_identity_uid_base(msg)
+        if identity_base:
+            occurrence = occurrence_by_base.get(identity_base, 0) + 1
+            candidate = _bounded_generated_message_uid(
+                identity_base if occurrence == 1 else f"{identity_base}-{occurrence}"
+            )
+            while candidate in used_uids or candidate in reserved_uids:
+                occurrence += 1
+                candidate = _bounded_generated_message_uid(
+                    f"{identity_base}-{occurrence}"
+                )
+            occurrence_by_base[identity_base] = occurrence
+        else:
+            base_candidate = _positional_message_uid(session_token, origin, index)
+            candidate = _bounded_generated_message_uid(base_candidate)
+            suffix = 2
+            while candidate in used_uids or candidate in reserved_uids:
+                candidate = _bounded_generated_message_uid(f"{base_candidate}-{suffix}")
+                suffix += 1
+        used_uids.add(candidate)
+        msg["message_uid"] = candidate
+        result.append(msg)
+    return result
+
+
+def _message_uid_bounds(messages) -> tuple[Optional[str], Optional[str]]:
+    """Return ``(oldest_uid, newest_uid)`` for a message window."""
+    oldest = None
+    newest = None
+    for msg in messages or []:
+        if not isinstance(msg, dict):
+            continue
+        uid = msg.get("message_uid")
+        if uid in (None, ""):
+            continue
+        text = str(uid)
+        if oldest is None:
+            oldest = text
+        newest = text
+    return oldest, newest
+
+
+def _resolve_message_uid_index(messages, message_uid: str) -> Optional[int]:
+    """Return the index of *message_uid* in *messages*, or ``None``."""
+    target = str(message_uid)
+    for idx, msg in enumerate(messages or []):
+        if not isinstance(msg, dict):
+            continue
+        uid = msg.get("message_uid")
+        if uid not in (None, "") and str(uid) == target:
+            return idx
+    return None
+
+
+def _resolve_message_page(
+    all_messages,
+    *,
+    msg_limit=None,
+    msg_before=None,
+    msg_before_uid=None,
+) -> dict:
+    """Resolve the WebUI ``GET /api/session`` message window.
+
+    Supports the legacy numeric ``msg_before`` cursor and the stable
+    ``msg_before_uid`` cursor (messages strictly older than the given UID).
+    Returns a dict with the window plus its offset/truncation state and
+    oldest/newest UID boundaries; ``error`` is set for an unknown UID cursor.
+    """
+    messages = list(all_messages or [])
+    before_idx = msg_before
+    if msg_before_uid is not None:
+        before_idx = _resolve_message_uid_index(messages, msg_before_uid)
+        if before_idx is None:
+            return {
+                "error": f"Unknown msg_before_uid: {_safe_message_uid_echo(msg_before_uid)}"
+            }
+    window, offset = _message_window_for_display(
+        messages,
+        msg_limit=msg_limit,
+        msg_before=before_idx,
+    )
+    if msg_before_uid is not None:
+        # Older messages were omitted iff the returned window does not start
+        # at the beginning of the transcript.  Using the resolved offset keeps
+        # this consistent with the renderable-row window adjustment.
+        truncated = bool(msg_limit is not None and offset > 0)
+    elif msg_before is not None:
+        before_source_len = max(0, min(int(msg_before), len(messages)))
+        truncated = bool(msg_limit is not None and before_source_len > int(msg_limit))
+    else:
+        truncated = bool(msg_limit is not None and len(messages) > int(msg_limit))
+    windowed = bool(
+        msg_limit is not None
+        and (
+            msg_before is not None
+            or msg_before_uid is not None
+            or len(window) < len(messages)
+        )
+    )
+    oldest_uid, newest_uid = _message_uid_bounds(window)
+    return {
+        "messages": window,
+        "offset": offset,
+        "truncated": truncated,
+        "windowed": windowed,
+        "oldest_message_uid": oldest_uid,
+        "newest_message_uid": newest_uid,
+    }
+
+
+def _message_without_uid(message):
+    """Return a comparison copy of *message* with ``message_uid`` removed."""
+    if not isinstance(message, dict) or "message_uid" not in message:
+        return message
+    stripped = dict(message)
+    stripped.pop("message_uid", None)
+    return stripped
+
+
+def _messages_equal_ignoring_uid(left: list, right: list) -> bool:
+    if len(left) != len(right):
+        return False
+    return all(
+        _message_without_uid(a) == _message_without_uid(b)
+        for a, b in zip(left, right)
+    )
+
+
+def _message_merge_sort_timestamp(message) -> float:
+    if not isinstance(message, dict):
+        return 0.0
+    try:
+        return float(message.get("timestamp") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _merged_session_messages_for_display(
+    session,
+    cli_messages=None,
+    sidecar_messages=None,
+) -> list:
     """Return the message coordinate space exposed by ``GET /api/session``.
 
     Messaging sessions can have a WebUI sidecar transcript plus messages from
     the Agent/CLI store. The frontend computes fork keep-counts against this
     merged display list, so branch/fork must slice the same list rather than
     the sidecar-only ``session.messages`` array.
+
+    ``sidecar_messages`` optionally supplies UID-tagged sidecar copies for the
+    API display path.  Equality compares normalized copies with ``message_uid``
+    stripped, so UID tagging never changes which transcript wins.  When a
+    merge is required, ordering is a stable timestamp-only sort over CLI rows
+    followed by sidecar rows: equal-timestamp rows keep their original source
+    order instead of being reordered by role/content fallback keys.
     """
     cli_messages = list(cli_messages or [])
-    sidecar_messages = list(getattr(session, "messages", []) or [])
+    raw_sidecar_messages = list(getattr(session, "messages", []) or [])
+    sidecar_messages = (
+        list(sidecar_messages) if sidecar_messages is not None else raw_sidecar_messages
+    )
     if cli_messages:
-        if sidecar_messages and sidecar_messages != cli_messages:
+        if sidecar_messages and not _messages_equal_ignoring_uid(
+            raw_sidecar_messages, cli_messages
+        ):
             merged_messages = []
             seen_message_keys = set()
-            for msg in sorted(list(cli_messages) + list(sidecar_messages), key=lambda m: (
-                float(m.get("timestamp") or 0),
-                str(m.get("role") or ""),
-                str(m.get("content") or ""),
-            )):
+            for msg in sorted(
+                list(cli_messages) + list(sidecar_messages),
+                key=_message_merge_sort_timestamp,
+            ):
                 key = _session_message_merge_key(msg)
                 if key in seen_message_keys:
                     continue
                 seen_message_keys.add(key)
                 merged_messages.append(msg)
             return merged_messages
-        return sidecar_messages if len(sidecar_messages) > len(cli_messages) else cli_messages
+        return sidecar_messages if len(raw_sidecar_messages) > len(cli_messages) else cli_messages
     return sidecar_messages
 
 
@@ -2425,6 +2741,115 @@ def _session_sort_timestamp(session: dict) -> float:
             0,
         ) or 0
     ) or 0.0
+
+
+_WEBUI_SESSIONS_CURSOR_KIND = "webui_sessions"
+_WEBUI_SESSION_PAGE_DEFAULT = 50
+_WEBUI_SESSION_PAGE_MAX = 500
+
+
+def _webui_session_tie_key(session: dict) -> tuple[float, str]:
+    sid = str(session.get("session_id") or session.get("id") or "")
+    return (_session_sort_timestamp(session), sid)
+
+
+def _webui_session_cursor_key(session: dict) -> tuple[bool, float, str]:
+    """Stable in-memory sort key for WebUI session-list cursor paging.
+
+    Descending order puts pinned sessions first regardless of age (so older
+    pinned sessions remain visible on the first page), then sorts by activity
+    timestamp and session id descending.  The same key is encoded in the
+    cursor and used for the keyset filter.
+    """
+    timestamp, sid = _webui_session_tie_key(session)
+    return (bool(session.get("pinned")), timestamp, sid)
+
+
+def _webui_session_display_title(session: dict) -> str:
+    raw = session.get("display_title") or session.get("_state_db_title") or session.get("title")
+    return str(raw).strip() if raw else "Untitled"
+
+
+def _webui_session_project_id(session: dict) -> Optional[str]:
+    raw = session.get("project_id")
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    return text or None
+
+
+def _webui_session_scope_key(
+    *,
+    all_profiles: bool,
+    active_profile: str,
+    show_cli_sessions: bool,
+    q: str,
+    source_kind: Optional[str],
+    project_id: Optional[str],
+    include_archived: bool,
+) -> str:
+    """Fingerprint of the list scope a pagination cursor belongs to."""
+    return json.dumps(
+        {
+            "all_profiles": bool(all_profiles),
+            "active_profile": str(active_profile or ""),
+            "show_cli_sessions": bool(show_cli_sessions),
+            "q": str(q or "").strip().lower(),
+            "source_kind": source_kind,
+            "project_id": project_id,
+            "include_archived": bool(include_archived),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
+def _webui_query_bool(raw: Optional[str], *, default: bool) -> bool:
+    if raw is None:
+        return default
+    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _encode_webui_session_cursor(session: dict, scope_key: str) -> str:
+    from intellect_state import encode_state_cursor
+
+    pinned, timestamp, session_id = _webui_session_cursor_key(session)
+    return encode_state_cursor(
+        _WEBUI_SESSIONS_CURSOR_KIND,
+        {
+            "pinned": bool(pinned),
+            "sort": timestamp,
+            "id": session_id,
+            "scope": scope_key,
+        },
+    )
+
+
+def _decode_webui_session_cursor(
+    cursor: str, expected_scope: str
+) -> tuple[bool, float, str]:
+    """Decode an opaque WebUI session cursor; raises ValueError if invalid."""
+    from intellect_state import decode_state_cursor
+
+    body = decode_state_cursor(cursor, _WEBUI_SESSIONS_CURSOR_KIND)
+    if body.get("scope") != expected_scope:
+        raise ValueError("session cursor scope does not match request")
+    raw_pinned = body.get("pinned", False)
+    if not isinstance(raw_pinned, bool):
+        raise ValueError("session cursor has an invalid pinned flag")
+    raw_sort = body.get("sort")
+    if isinstance(raw_sort, bool) or not isinstance(raw_sort, (int, float)):
+        raise ValueError("session cursor has an invalid sort timestamp")
+    try:
+        sort_value = float(raw_sort)
+    except (OverflowError, ValueError, TypeError) as exc:
+        raise ValueError("session cursor has an invalid sort timestamp") from exc
+    if not math.isfinite(sort_value):
+        raise ValueError("session cursor sort timestamp must be finite")
+    session_id = body.get("id")
+    if not isinstance(session_id, str):
+        raise ValueError("session cursor has an invalid session id")
+    return raw_pinned, sort_value, session_id
 
 
 def _is_cli_session_for_settings(session: dict) -> bool:
@@ -2576,7 +3001,7 @@ def _keep_latest_messaging_session_per_source(
 ) -> list[dict]:
     """Keep only the newest sidebar row per messaging session identity."""
     if show_previous_messaging_sessions:
-        return sorted(sessions, key=_session_sort_timestamp, reverse=True)
+        return sorted(sessions, key=_webui_session_cursor_key, reverse=True)
 
     gateway_metadata = _load_gateway_session_identity_map()
     active_gateway_session_ids = {str(sid) for sid in gateway_metadata.keys() if sid}
@@ -2606,14 +3031,14 @@ def _keep_latest_messaging_session_per_source(
         if key in kept_sources:
             kept_sources.add(key)
             current = best_by_source.get(key)
-            if current is None or _session_sort_timestamp(session) > _session_sort_timestamp(current):
+            if current is None or _webui_session_tie_key(session) > _webui_session_tie_key(current):
                 best_by_source[key] = session
             continue
         kept_sources.add(key)
         best_by_source[key] = session
 
     kept.extend(best_by_source.values())
-    kept.sort(key=_session_sort_timestamp, reverse=True)
+    kept.sort(key=_webui_session_cursor_key, reverse=True)
     return kept
 
 
@@ -6002,11 +6427,50 @@ def handle_get(handler, parsed) -> bool:
         # ?msg_before=N — 0-based index into the full message array.
         # Returns messages before this index (for scroll-to-top lazy loading).
         # Combined with msg_limit for paging.
-        _msg_before = query.get("msg_before", [None])[0]
+        # Message cursor params keep blank values so an explicitly empty
+        # msg_before_uid can be rejected as invalid instead of silently
+        # falling back to a full/tail fetch.
+        _msg_cursor_query = parse_qs(parsed.query, keep_blank_values=True)
+        _msg_before = _msg_cursor_query.get("msg_before", [None])[0]
+        _msg_before_present = _msg_before is not None and str(_msg_before).strip() != ""
         try:
             msg_before = int(_msg_before) if _msg_before else None
         except (ValueError, TypeError):
             msg_before = None
+        # ?msg_before_uid=<message_uid> — stable cursor alternative to the
+        # numeric msg_before index. Returns up to msg_limit messages strictly
+        # older than the message carrying this UID (scroll-to-top paging that
+        # stays correct when new messages are appended to the transcript).
+        _msg_before_uid_raw = _msg_cursor_query.get("msg_before_uid", [None])[0]
+        msg_before_uid = None
+        if _msg_before_uid_raw is not None:
+            _msg_before_uid_clean = str(_msg_before_uid_raw).strip()
+            if not _msg_before_uid_clean:
+                return j(
+                    handler,
+                    {"error": "msg_before_uid must be a non-empty message UID"},
+                    status=400,
+                )
+            if len(_msg_before_uid_clean) > _MESSAGE_UID_MAX_LENGTH:
+                return j(
+                    handler,
+                    {
+                        "error": (
+                            "Unknown msg_before_uid: "
+                            f"{_safe_message_uid_echo(_msg_before_uid_clean)} "
+                            "(too long; max "
+                            f"{_MESSAGE_UID_MAX_LENGTH} characters)"
+                        )
+                    },
+                    status=400,
+                )
+            msg_before_uid = _msg_before_uid_clean
+        if _msg_before_present and msg_before_uid is not None:
+            return j(
+                handler,
+                {"error": "msg_before and msg_before_uid cannot be combined"},
+                status=400,
+            )
         try:
             _t1 = _time.monotonic()
             s = get_session(sid, metadata_only=(not load_messages))
@@ -6042,6 +6506,15 @@ def handle_get(handler, parsed) -> bool:
             )
             _t3 = _time.monotonic()
             if load_messages:
+                # Assign position-based UIDs to sidecar/legacy messages using
+                # their raw sidecar index before any merge/dedupe with state.db
+                # rows. In-place edits to content/timestamp/tool fields keep
+                # the same sidecar index, so old UIDs/cursors stay valid.
+                _sidecar_msgs = _assign_stable_message_uids(
+                    getattr(s, "messages", []) or [],
+                    session_id=sid,
+                    origin="sidecar",
+                )
                 if is_messaging_session and cli_messages:
                     # Recovery/aggregate sidecars can intentionally contain a
                     # longer visible conversation than the single state.db
@@ -6050,13 +6523,21 @@ def handle_get(handler, parsed) -> bool:
                     # canonical per-segment transcript. When both sources carry
                     # different slices of the same stitched conversation, merge
                     # them chronologically and dedupe exact repeats.
-                    _all_msgs = _merged_session_messages_for_display(s, cli_messages)
+                    _all_msgs = _merged_session_messages_for_display(
+                        s,
+                        cli_messages,
+                        sidecar_messages=_sidecar_msgs,
+                    )
                 else:
                     _all_msgs = merge_session_messages_append_only(
-                        s.messages,
+                        _sidecar_msgs,
                         state_db_messages,
                         truncation_watermark=getattr(s, "truncation_watermark", None),
                     )
+                # Final pass preserves all UIDs assigned above (state.db row
+                # ids, explicit sidecar identities, positional sidecar UIDs) and
+                # fills any remaining transcript rows without identity.
+                _all_msgs = _assign_stable_message_uids(_all_msgs, session_id=sid)
             else:
                 if is_messaging_session and cli_messages:
                     sidecar_messages = getattr(s, "messages", []) or []
@@ -6087,25 +6568,25 @@ def handle_get(handler, parsed) -> bool:
             else:
                 _summary_message_count = None
                 _summary_last_message_at = None
+            _message_page = None
             if load_messages:
-                _truncated_msgs, _messages_offset = _message_window_for_display(
+                _message_page = _resolve_message_page(
                     _all_msgs,
                     msg_limit=msg_limit,
                     msg_before=msg_before,
+                    msg_before_uid=msg_before_uid,
                 )
-                if msg_before is not None:
-                    _before_idx = max(0, min(int(msg_before), len(_all_msgs)))
-                    _slice = _all_msgs[:_before_idx]
+                if _message_page.get("error"):
+                    return j(handler, {"error": _message_page["error"]}, status=400)
+                _truncated_msgs = _message_page["messages"]
+                _messages_offset = _message_page["offset"]
+                # Index of the first returned message in the full message array.
+                # Frontend uses this as cursor for scroll-to-top paging.
+                _windowed_messages = _message_page["windowed"]
             else:
                 _truncated_msgs = []
                 _messages_offset = 0
-            # Index of the first returned message in the full message array.
-            # Frontend uses this as cursor for scroll-to-top paging.
-            _windowed_messages = (
-                load_messages
-                and msg_limit is not None
-                and (msg_before is not None or len(_truncated_msgs) < len(_all_msgs))
-            )
+                _windowed_messages = False
             # Resolve effective context_length with model-metadata fallback so
             # older sessions (pre-#1318) that have context_length=0 persisted
             # still render a meaningful indicator on load.  Mirrors the
@@ -6203,15 +6684,19 @@ def handle_get(handler, parsed) -> bool:
                 # do not let it make the frontend expect phantom messages.
                 raw["message_count"] = _merged_message_count
             # Signal to the frontend that older messages were omitted.
-            # For msg_before paging, compare against the filtered set,
-            # not the full list — otherwise we signal truncation even when
-            # all older messages were returned.
-            if msg_before is not None:
-                _truncated = load_messages and msg_limit is not None and len(_slice) > msg_limit
-            else:
-                _truncated = load_messages and msg_limit is not None and len(_all_msgs) > msg_limit
+            # For cursor paging, compare against the filtered set, not the full
+            # list — otherwise we signal truncation even when all older
+            # messages were returned. The msg_before_uid branch derives this
+            # from the resolved window offset inside _resolve_message_page().
+            _truncated = bool(load_messages and _message_page and _message_page["truncated"])
             raw["_messages_truncated"] = _truncated
             raw["_messages_offset"] = _messages_offset
+            raw["_oldest_message_uid"] = (
+                _message_page["oldest_message_uid"] if load_messages and _message_page else None
+            )
+            raw["_newest_message_uid"] = (
+                _message_page["newest_message_uid"] if load_messages and _message_page else None
+            )
             _t4 = _time.monotonic()
             if effective_model:
                 raw["model"] = effective_model
@@ -6240,8 +6725,23 @@ def handle_get(handler, parsed) -> bool:
 
                 if not session_row_visible_for_request(cli_meta):
                     return bad(handler, "Session not found", 404)
-            msgs = get_cli_session_messages(sid)
+            msgs = _assign_stable_message_uids(
+                get_cli_session_messages(sid), session_id=sid
+            )
             if msgs:
+                _fallback_page = None
+                _fallback_msgs = msgs
+                if load_messages:
+                    _fallback_page = _resolve_message_page(
+                        msgs,
+                        msg_limit=msg_limit,
+                        msg_before=msg_before,
+                        msg_before_uid=msg_before_uid,
+                    )
+                    if _fallback_page.get("error"):
+                        return j(handler, {"error": _fallback_page["error"]}, status=400)
+                    _fallback_msgs = _fallback_page["messages"]
+                _fallback_oldest_uid, _fallback_newest_uid = _message_uid_bounds(msgs)
                 sess = {
                     "session_id": sid,
                     "title": (cli_meta or {}).get("title", "CLI Session"),
@@ -6263,8 +6763,24 @@ def handle_get(handler, parsed) -> bool:
                     "session_source": (cli_meta or {}).get("session_source"),
                     "source_label": (cli_meta or {}).get("source_label"),
                     "read_only": bool((cli_meta or {}).get("read_only")),
-                    "messages": msgs,
+                    "messages": _fallback_msgs,
                     "tool_calls": [],
+                    "_messages_truncated": bool(
+                        load_messages and _fallback_page and _fallback_page["truncated"]
+                    ),
+                    "_messages_offset": (
+                        int(_fallback_page["offset"]) if load_messages and _fallback_page else 0
+                    ),
+                    "_oldest_message_uid": (
+                        _fallback_page["oldest_message_uid"]
+                        if load_messages and _fallback_page
+                        else _fallback_oldest_uid
+                    ),
+                    "_newest_message_uid": (
+                        _fallback_page["newest_message_uid"]
+                        if load_messages and _fallback_page
+                        else _fallback_newest_uid
+                    ),
                 }
                 sess = _merge_cli_sidebar_metadata(sess, cli_meta)
                 return j(handler, {"session": redact_session_data(sess)})
@@ -6319,6 +6835,34 @@ def handle_get(handler, parsed) -> bool:
         return j(handler, {"results": get_results(sid)})
 
     if parsed.path == "/api/sessions":
+        _session_query = parse_qs(parsed.query)
+        _raw_limit = (_session_query.get("limit") or [None])[0]
+        _raw_cursor = (_session_query.get("cursor") or [None])[0]
+        _raw_q = (_session_query.get("q") or [None])[0]
+        _q = str(_raw_q).strip() if _raw_q is not None else ""
+        _raw_source_kind = (_session_query.get("source_kind") or [None])[0]
+        _source_kind = str(_raw_source_kind).strip().lower() if _raw_source_kind not in (None, "") else None
+        if _source_kind not in (None, "webui", "cli"):
+            return j(handler, {"error": "source_kind must be 'webui' or 'cli'"}, status=400)
+        _raw_project_id = (_session_query.get("project_id") or [None])[0]
+        _project_id = str(_raw_project_id).strip() if _raw_project_id not in (None, "") else None
+        _include_archived = _webui_query_bool(
+            (_session_query.get("include_archived") or [None])[0],
+            default=True,
+        )
+        _raw_focus = (_session_query.get("focus_session_id") or [None])[0]
+        _focus_session_id = str(_raw_focus).strip() if _raw_focus not in (None, "") else None
+        _page_limit = None
+        _cursor_key = None
+        if _raw_limit is not None:
+            try:
+                _page_limit = int(str(_raw_limit).strip())
+            except (TypeError, ValueError):
+                _page_limit = None
+            if _page_limit is None or not 1 <= _page_limit <= _WEBUI_SESSION_PAGE_MAX:
+                return j(handler, {
+                    "error": f"limit must be an integer between 1 and {_WEBUI_SESSION_PAGE_MAX}",
+                }, status=400)
         diag = RequestDiagnostics.maybe_start("GET", parsed.path, logger=logger)
         try:
             diag.stage("all_sessions")
@@ -6359,10 +6903,7 @@ def handle_get(handler, parsed) -> bool:
                 deduped_cli = []
             diag.stage("sort_sessions")
             merged = webui_sessions + deduped_cli
-            merged.sort(
-                key=lambda s: s.get("last_message_at") or s.get("updated_at", 0) or 0,
-                reverse=True,
-            )
+            merged.sort(key=_webui_session_cursor_key, reverse=True)
             # ── Profile scoping (#1611) ────────────────────────────────────────
             # Default: filter to the active profile. ?all_profiles=1 opts into
             # the aggregate view used by the "All profiles" sidebar toggle.
@@ -6403,9 +6944,92 @@ def handle_get(handler, parsed) -> bool:
             if show_cli_sessions:
                 diag.stage("cli_cap")
                 scoped = _cap_recent_cli_sessions(scoped, cli_cap=CLI_VISIBLE_SESSION_CAP)
+            # Messaging dedupe / CLI capping may reorder rows; restore the
+            # exact cursor ordering (pinned desc, timestamp desc, sid desc)
+            # before filtering, counts, focus lookup, and cursor paging so the
+            # list order always matches the keyset key.
+            scoped.sort(key=_webui_session_cursor_key, reverse=True)
+            _scope_key = _webui_session_scope_key(
+                all_profiles=all_profiles,
+                active_profile=active_profile,
+                show_cli_sessions=show_cli_sessions,
+                q=_q,
+                source_kind=_source_kind,
+                project_id=_project_id,
+                include_archived=_include_archived,
+            )
+            if _raw_cursor is not None:
+                try:
+                    _cursor_key = _decode_webui_session_cursor(_raw_cursor, _scope_key)
+                except ValueError as exc:
+                    return j(handler, {"error": f"Invalid cursor: {exc}"}, status=400)
+                if _page_limit is None:
+                    _page_limit = _WEBUI_SESSION_PAGE_DEFAULT
+
+            # Server-side filters for the default paged view. Counts preserve
+            # the UI's existing tab/toggle semantics: source tabs ignore the
+            # source filter and project filter; archived count is computed after
+            # source+project filters but before the archive filter; unassigned
+            # count feeds the project bar.
+            if _q:
+                _needle = _q.lower()
+                scoped = [
+                    s for s in scoped
+                    if _needle in _webui_session_display_title(s).lower()
+                ]
+            _source_counts = {"webui": 0, "cli": 0}
+            for _s in scoped:
+                _source_counts["cli" if _is_cli_session_for_settings(_s) else "webui"] += 1
+            if _source_kind is not None:
+                _want_cli = _source_kind == "cli"
+                scoped = [
+                    s for s in scoped
+                    if _is_cli_session_for_settings(s) == _want_cli
+                ]
+            _unassigned_count = sum(
+                1 for s in scoped if not _webui_session_project_id(s)
+            )
+            if _project_id is not None:
+                if _project_id == "__none__":
+                    scoped = [
+                        s for s in scoped if not _webui_session_project_id(s)
+                    ]
+                else:
+                    scoped = [
+                        s for s in scoped
+                        if _webui_session_project_id(s) == _project_id
+                    ]
+            _archived_count = sum(1 for s in scoped if s.get("archived"))
+            if not _include_archived:
+                scoped = [s for s in scoped if not s.get("archived")]
+            _total = len(scoped)
+            _focus_row = None
+            if _focus_session_id:
+                for _s in scoped:
+                    if str(_s.get("session_id") or _s.get("id") or "") == _focus_session_id:
+                        _focus_row = _s
+                        break
+
+            # Optional opaque cursor paging over the final filtered,
+            # stable-sorted list. No limit/cursor keeps the legacy full view.
+            _has_more = False
+            _next_cursor = None
+            if _cursor_key is not None:
+                scoped = [
+                    s for s in scoped
+                    if _webui_session_cursor_key(s) < _cursor_key
+                ]
+            if _page_limit is not None:
+                _has_more = len(scoped) > _page_limit
+                if _has_more:
+                    scoped = scoped[:_page_limit]
+                if _has_more and scoped:
+                    _next_cursor = _encode_webui_session_cursor(
+                        scoped[-1], _scope_key
+                    )
             diag.stage("redact_sessions")
-            safe_merged = []
-            for s in scoped:
+
+            def _webui_session_payload(s):
                 item = dict(s)
                 if isinstance(item.get("title"), str):
                     item["title"] = _redact_text(item["title"])
@@ -6416,7 +7040,16 @@ def handle_get(handler, parsed) -> bool:
                         item["attention"] = attention
                 except Exception:
                     _log_non_critical()
-                safe_merged.append(item)
+                return item
+
+            safe_merged = [_webui_session_payload(s) for s in scoped]
+            _focus_payload = None
+            if _focus_row is not None:
+                _page_ids = {
+                    str(s.get("session_id") or s.get("id") or "") for s in scoped
+                }
+                if _focus_session_id not in _page_ids:
+                    _focus_payload = _webui_session_payload(_focus_row)
             diag.stage("response_write")
             return j(handler, {
                 "sessions": safe_merged,
@@ -6426,6 +7059,17 @@ def handle_get(handler, parsed) -> bool:
                 "other_profile_count": other_profile_count,
                 "server_time": time.time(),
                 "server_tz": time.strftime("%z"),
+                "limit": _page_limit,
+                "has_more": _has_more,
+                "next_cursor": _next_cursor,
+                "total": _total,
+                "counts": {
+                    "webui": _source_counts["webui"],
+                    "cli": _source_counts["cli"],
+                    "archived": _archived_count,
+                    "unassigned": _unassigned_count,
+                },
+                "focus_session": _focus_payload,
             })
         finally:
             diag.finish()
@@ -14990,14 +15634,16 @@ def _normalize_message_for_import_refresh(message: object) -> object:
 
     The strict dict comparison previously failed when existing messages held
     integer timestamps while refreshed messages held floating-point timestamps.
-    Strip timing keys before comparison so we can safely treat semantic
-    prefixes as equivalent.
+    Strip timing keys and R-07 ``message_uid`` tagging before comparison so
+    semantic prefixes stay equivalent across sidecars imported before UIDs were
+    added.
     """
     if not isinstance(message, dict):
         return message
     normalized = dict(message)
     normalized.pop("timestamp", None)
     normalized.pop("_ts", None)
+    normalized.pop("message_uid", None)
     return normalized
 
 

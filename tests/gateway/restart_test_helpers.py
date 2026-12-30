@@ -64,6 +64,7 @@ def make_restart_runner(
     runner._pending_approvals = {}
     runner._pending_model_notes = {}
     runner._background_tasks = set()
+    runner._background_work_tasks = {}
     runner._draining = False
     runner._restart_requested = False
     runner._restart_task_started = False

@@ -1,0 +1,28 @@
+{
+  "localized": {
+    "locale": "zh",
+    "more": "加载更多",
+    "pageTitle": "\n  \n    \n  \n  \n    \n      \n    \n    Intellect Agent Harness\n",
+    "items": 50
+  },
+  "loading": {
+    "text": "加载中…",
+    "disabled": true
+  },
+  "failure": {
+    "toast": "加载更多会话失败：Failed to fetch",
+    "items": 50,
+    "button": "加载更多",
+    "disabled": false,
+    "hasMore": true,
+    "hasCursor": true
+  },
+  "afterMore": {
+    "items": 55,
+    "unique": 55,
+    "hasMore": false,
+    "loadedLimit": 100,
+    "locale": "zh"
+  },
+  "failedAttempts": 3
+}

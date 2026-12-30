@@ -1,0 +1,48 @@
+== R-02 real loopback OAuth acceptance (TC-HRH-B3) ==
+started_utc: 2026-12-30T05:11:30Z
+repo_root: /Users/simon/workspace/intellect-agent
+
+-- 1/2 pytest regression via scripts/run_tests.sh --
+▶ running per-file parallel test suite via run_tests_parallel.py
+  (TZ=UTC LANG=C.UTF-8 PYTHONHASHSEED=0; clean env)
+Discovered 1 test files (0 tests) under ['tests/tools/test_mcp_oauth_loopback_e2e.py']; running with -j 16
+[  0.0% |     0/0 | ✓5 | ✗0] ✓ tests/tools/test_mcp_oauth_loopback_e2e.py (5✓, 4.4s)
+
+=== Summary: 1 files, 5 tests passed, 0 failed (0% complete) in 4.4s (16 workers) ===
+  Durations cached to test_durations.json (1 files)
+
+=== Per-file subprocess time distribution ===
+  Files:   1
+  Total subprocess CPU-wall: 4.4s  (runner wall: 4.4s, parallelism: 16x)
+  P50: 4.41s  P90: 4.41s  P95: 4.41s  P99: 4.41s  Max: 4.41s
+  <1s: 0 files (0%)  <2s: 0 files (0%)
+  Top 10 slowest:
+      4.41s  tests/tools/test_mcp_oauth_loopback_e2e.py
+
+-- 2/2 standalone real HTTP protocol transcript --
+MCP OAuth for 'loopback-srv': non-interactive environment and no cached tokens found. Run interactively first to complete initial authorization.
+MCP OAuth server URL mismatch for 'loopback-srv': stored token was issued for http://127.0.0.1:63814/mcp-a, but the configured server_url http://127.0.0.1:63814/mcp-b does not match — ignoring stored token (re-authentication required; token file left untouched).
+MCP OAuth server URL mismatch for 'loopback-srv' (client info): stored client info is bound to http://127.0.0.1:63814/mcp-a, but the configured server_url is http://127.0.0.1:63814/mcp-b — does not match; ignoring stored client info (file left untouched: /var/folders/d3/xwt9ry49405g3j2j__m_n_5m0000gn/T/hrh-r02-loopback-g_5_ki2g/initial_flow/mcp-tokens/loopback-srv.client.json).
+MCP OAuth server URL mismatch for 'loopback-srv' (OAuth metadata): stored OAuth metadata is bound to http://127.0.0.1:63814/mcp-a, but the configured server_url is http://127.0.0.1:63814/mcp-b — does not match; ignoring stored OAuth metadata (file left untouched: /var/folders/d3/xwt9ry49405g3j2j__m_n_5m0000gn/T/hrh-r02-loopback-g_5_ki2g/initial_flow/mcp-tokens/loopback-srv.meta.json).
+MCP OAuth for 'loopback-srv': non-interactive environment and no cached tokens found. Run interactively first to complete initial authorization.
+MCP OAuth for 'loopback-srv': non-interactive environment and no cached tokens found. Run interactively first to complete initial authorization.
+MCP OAuth server URL mismatch for 'loopback-srv': stored token was issued for http://127.0.0.1:63901/mcp-a, but the configured server_url http://127.0.0.1:63901/mcp-b does not match — ignoring stored token (re-authentication required; token file left untouched).
+MCP OAuth server URL mismatch for 'loopback-srv' (client info): stored client info is bound to http://127.0.0.1:63901/mcp-a, but the configured server_url is http://127.0.0.1:63901/mcp-b — does not match; ignoring stored client info (file left untouched: /var/folders/d3/xwt9ry49405g3j2j__m_n_5m0000gn/T/hrh-r02-loopback-g_5_ki2g/url_switch_flow/mcp-tokens/loopback-srv.client.json).
+MCP OAuth server URL mismatch for 'loopback-srv' (OAuth metadata): stored OAuth metadata is bound to http://127.0.0.1:63901/mcp-a, but the configured server_url is http://127.0.0.1:63901/mcp-b — does not match; ignoring stored OAuth metadata (file left untouched: /var/folders/d3/xwt9ry49405g3j2j__m_n_5m0000gn/T/hrh-r02-loopback-g_5_ki2g/url_switch_flow/mcp-tokens/loopback-srv.meta.json).
+MCP OAuth for 'loopback-srv': non-interactive environment and no cached tokens found. Run interactively first to complete initial authorization.
+MCP OAuth server URL mismatch for 'loopback-srv': stored token was issued for http://127.0.0.1:63901/mcp-a, but the configured server_url http://127.0.0.1:63901/mcp-b does not match — ignoring stored token (re-authentication required; token file left untouched).
+MCP OAuth server URL mismatch for 'loopback-srv' (client info): stored client info is bound to http://127.0.0.1:63901/mcp-a, but the configured server_url is http://127.0.0.1:63901/mcp-b — does not match; ignoring stored client info (file left untouched: /var/folders/d3/xwt9ry49405g3j2j__m_n_5m0000gn/T/hrh-r02-loopback-g_5_ki2g/url_switch_flow/mcp-tokens/loopback-srv.client.json).
+MCP OAuth server URL mismatch for 'loopback-srv' (OAuth metadata): stored OAuth metadata is bound to http://127.0.0.1:63901/mcp-a, but the configured server_url is http://127.0.0.1:63901/mcp-b — does not match; ignoring stored OAuth metadata (file left untouched: /var/folders/d3/xwt9ry49405g3j2j__m_n_5m0000gn/T/hrh-r02-loopback-g_5_ki2g/url_switch_flow/mcp-tokens/loopback-srv.meta.json).
+MCP OAuth server URL mismatch for 'loopback-srv' (OAuth metadata): stored OAuth metadata is bound to http://127.0.0.1:63901/mcp-a, but the configured server_url is http://127.0.0.1:63901/mcp-b — does not match; ignoring stored OAuth metadata (file left untouched: /var/folders/d3/xwt9ry49405g3j2j__m_n_5m0000gn/T/hrh-r02-loopback-g_5_ki2g/url_switch_flow/mcp-tokens/loopback-srv.meta.json).
+[initial_flow] PRM=['/.well-known/oauth-protected-resource/mcp-a'] ASM=['/.well-known/oauth-authorization-server'] DCR=1 authorize=1 callback_handler=tools.mcp_oauth._wait_for_callback callback_port=63815 callback_deliveries=1 token_grants=['authorization_code'] resource_statuses=[('/mcp-a', 401, False), ('/mcp-a', 200, True)]
+[initial_flow] callback: redirect_uri=http://127.0.0.1:63815/callback deliveries=[{'url': 'http://127.0.0.1:63815/callback', 'port': 63815, 'status': 200, 'authorization_success_page': True, 'query_keys': ['code', 'iss', 'scope', 'state'], 'iss': 'http://127.0.0.1:63814', 'delivered_to_production_callback': True}]
+[initial_flow] storage: token_resource=http://127.0.0.1:63814/mcp-a client=loopback-client-1 access_token=at-1 refresh_token=rt-1
+[refresh_flow] token_grants=['authorization_code', 'refresh_token'] refresh_used=rt-1 new_access=at-2 new_refresh=rt-2 no_rediscovery=True
+[url_switch_flow] old=http://127.0.0.1:63901/mcp-a new=http://127.0.0.1:63901/mcp-b DCR=2 old_token_sent_to_new_url=False new_access=at-2 new_client=loopback-client-2
+[url_switch_flow] resource requests: [('/mcp-a', 401, False), ('/mcp-a', 200, True), ('/mcp-b', 401, False), ('/mcp-b', 200, True)]
+environment: loopback_only=True external_network=False browser_ui_replaced=True callback_handler=production
+transcript: /Users/simon/workspace/intellect-agent/tests/e2e-tests/results/hermes-ref-hardening/r02_loopback_oauth_transcript.json
+[PASS] R-02 loopback OAuth acceptance completed in 2.977s at 2026-12-30T05:11:39Z
+
+finished_utc: 2026-12-30T05:11:40Z
+== result: PASSED ==

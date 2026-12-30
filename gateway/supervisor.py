@@ -620,6 +620,262 @@ def _own_home() -> Path:
     return get_intellect_home()
 
 
+class SupervisorDrainControl:
+    """Aggregate drain control for the multiplex supervisor's control socket.
+
+    The supervisor owns no turns itself: ``drain-request`` fans the marker out
+    to every served profile home (and engages ready children immediately over
+    their own control sockets), while ``drain-cancel`` reverses it. ``status``
+    aggregates each child's marker state so the supervisor ``status`` verb
+    reports a complete picture. The own-home profile is skipped — the
+    supervisor itself serves that home.
+    """
+
+    def __init__(self, supervisor: "Supervisor") -> None:
+        self._sup = supervisor
+
+    def _targets(self) -> List[ProfileChild]:
+        try:
+            own_home = _own_home().resolve()
+        except Exception:
+            own_home = None
+        targets: List[ProfileChild] = []
+        for child in self._sup.children.values():
+            if getattr(child, "skipped_own_home", False):
+                continue
+            if getattr(child, "port_rejected", False):
+                continue
+            if not getattr(child, "desired", True):
+                continue
+            try:
+                if own_home is not None and Path(child.home).resolve() == own_home:
+                    continue
+            except OSError:
+                pass
+            targets.append(child)
+        return targets
+
+    def status(self) -> Dict[str, Any]:
+        from gateway.drain_control import (
+            DRAIN_REQUEST_MAX_AGE_SECONDS,
+            drain_status,
+        )
+
+        profiles: Dict[str, Any] = {}
+        any_draining = False
+        for child in self._targets():
+            state = drain_status(home=child.home)
+            profiles[child.name] = state
+            any_draining = any_draining or bool(state.get("draining"))
+        return {
+            "draining": any_draining,
+            "drain_requested": any_draining,
+            "requested": any_draining,
+            "marker_present": any_draining,
+            "profiles": profiles,
+            "max_age_seconds": DRAIN_REQUEST_MAX_AGE_SECONDS,
+        }
+
+    def request(
+        self,
+        *,
+        principal: str = "drain-control",
+        reason: str = "",
+        owner_pid: Optional[int] = None,
+        owner_start_time: Optional[int] = None,
+        only_if_inactive: bool = False,
+    ) -> Dict[str, Any]:
+        from gateway.control_socket import query_control_socket
+        from gateway.drain_control import request_drain
+
+        if not isinstance(only_if_inactive, bool):
+            raise ValueError("only_if_inactive must be a boolean")
+        results: Dict[str, Any] = {}
+        any_already = False
+        ok = True
+        params: Dict[str, Any] = {"principal": principal}
+        if reason:
+            params["reason"] = reason
+        if only_if_inactive:
+            params["only_if_inactive"] = True
+        if owner_pid is not None:
+            params["owner_pid"] = owner_pid
+            if owner_start_time is not None:
+                params["owner_start_time"] = owner_start_time
+        marker_owner_kwargs: Dict[str, Any] = {}
+        if owner_pid is not None:
+            marker_owner_kwargs["owner_pid"] = owner_pid
+            marker_owner_kwargs["owner_start_time"] = owner_start_time
+        for child in self._targets():
+            resp = None
+            if child.ready and self._sup._child_alive(child):
+                try:
+                    resp = query_control_socket(
+                        "drain-request",
+                        timeout=2.0,
+                        path=child.control_sock,
+                        params=params,
+                    )
+                except Exception as exc:
+                    logger.debug(
+                        "supervisor drain-request to %r failed: %s", child.name, exc
+                    )
+            try:
+                if (
+                    isinstance(resp, dict)
+                    and resp.get("ok")
+                    and resp.get("draining")
+                ):
+                    child_state = resp
+                    via = "control-socket"
+                else:
+                    child_state = request_drain(
+                        principal=principal,
+                        reason=reason,
+                        home=child.home,
+                        only_if_inactive=only_if_inactive,
+                        **marker_owner_kwargs,
+                    )
+                    via = "marker"
+            except Exception as exc:
+                ok = False
+                results[child.name] = {"ok": False, "error": str(exc)}
+                continue
+            already = bool(child_state.get("already_draining"))
+            child_ok = bool(child_state.get("ok", True)) and bool(
+                child_state.get("draining", True)
+            )
+            any_already = any_already or already
+            ok = ok and child_ok
+            results[child.name] = {
+                "ok": child_ok,
+                "draining": bool(child_state.get("draining", True)),
+                "already_draining": already,
+                "not_modified": bool(child_state.get("not_modified")),
+                "via": via,
+                "owner_pid": child_state.get("owner_pid"),
+                "owner_alive": child_state.get("owner_alive"),
+            }
+        state = self.status()
+        response: Dict[str, Any] = {
+            "ok": ok,
+            "action": "drain",
+            "draining": state["draining"],
+            "drain_requested": state["drain_requested"],
+            "already_draining": any_already,
+            "profiles": results,
+            "drain": state,
+        }
+        if owner_pid is not None:
+            response["owner_pid"] = owner_pid
+            if owner_start_time is not None:
+                response["owner_start_time"] = owner_start_time
+        return response
+
+    def cancel(
+        self,
+        *,
+        principal: str = "drain-control",
+        expected_requested_at: Optional[str] = None,
+        expected_owner_pid: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        from gateway.control_socket import query_control_socket
+        from gateway.drain_control import (
+            _validate_expected_fields,
+            cancel_drain,
+            drain_status,
+        )
+
+        _validate_expected_fields(expected_requested_at, expected_owner_pid)
+        params: Dict[str, Any] = {"principal": principal}
+        if expected_requested_at is not None:
+            params["expected_requested_at"] = expected_requested_at
+        if expected_owner_pid is not None:
+            params["expected_owner_pid"] = expected_owner_pid
+        results: Dict[str, Any] = {}
+        any_was = False
+        any_removed = False
+        any_superseded = False
+        ok = True
+        for child in self._targets():
+            before = bool(drain_status(home=child.home).get("draining"))
+            any_was = any_was or before
+            resp = None
+            if child.ready and self._sup._child_alive(child):
+                try:
+                    resp = query_control_socket(
+                        "drain-cancel",
+                        timeout=2.0,
+                        path=child.control_sock,
+                        params=params,
+                    )
+                except Exception as exc:
+                    logger.debug(
+                        "supervisor drain-cancel to %r failed: %s", child.name, exc
+                    )
+            if (
+                isinstance(resp, dict)
+                and resp.get("ok") is True
+                and (
+                    "removed" in resp
+                    or "superseded" in resp
+                    or "marker_removed" in resp
+                    or not resp.get("drain_requested")
+                )
+            ):
+                via = "control-socket"
+                child_ok = True
+                was = bool(resp.get("was_draining", before))
+                child_removed = bool(
+                    resp.get("removed", resp.get("marker_removed", False))
+                )
+                child_superseded = bool(resp.get("superseded", False))
+            else:
+                try:
+                    marker_result = cancel_drain(
+                        home=child.home,
+                        expected_requested_at=expected_requested_at,
+                        expected_owner_pid=expected_owner_pid,
+                    )
+                    via = "marker"
+                    child_ok = bool(marker_result.get("ok"))
+                    was = bool(marker_result.get("was_draining", before))
+                    child_removed = bool(marker_result.get("removed"))
+                    child_superseded = bool(marker_result.get("superseded"))
+                except Exception as exc:
+                    ok = False
+                    results[child.name] = {
+                        "ok": False,
+                        "error": str(exc),
+                        "via": "marker",
+                    }
+                    continue
+            any_was = any_was or was
+            any_removed = any_removed or child_removed
+            any_superseded = any_superseded or child_superseded
+            ok = ok and child_ok
+            results[child.name] = {
+                "ok": child_ok,
+                "was_draining": was,
+                "removed": child_removed,
+                "superseded": child_superseded,
+                "via": via,
+            }
+        state = self.status()
+        return {
+            "ok": ok,
+            "action": "cancel",
+            "was_draining": any_was,
+            "removed": any_removed,
+            "marker_removed": any_removed,
+            "superseded": any_superseded,
+            "draining": state["draining"],
+            "drain_requested": state["drain_requested"],
+            "profiles": results,
+            "drain": state,
+        }
+
+
 def _repo_root() -> Path:
     return Path(__file__).resolve().parents[1]
 
@@ -721,7 +977,8 @@ def run_supervisor(allowlist: Optional[List[str]] = None) -> int:
             extra_provider=lambda: {
                 "role": "supervisor",
                 "served_profiles": sup.observability_snapshot(),
-            }
+            },
+            drain_control=SupervisorDrainControl(sup),
         )
         if not control.start():
             control = None

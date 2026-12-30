@@ -29,7 +29,9 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional
 
+from agent.chat_completion_helpers import _check_pre_request_guards
 from agent.codex_responses_adapter import _summarize_user_message_for_log
+from agent.context_engine import notify_turn_snapshot
 from agent.display import KawaiiSpinner
 from agent.error_classifier import FailoverReason, classify_api_error
 from agent.iteration_budget import IterationBudget
@@ -205,6 +207,9 @@ def run_conversation(
     agent._persist_user_message_override = persist_user_message
     # Generate unique task_id if not provided to isolate VMs between concurrent tasks
     effective_task_id = task_id or str(uuid.uuid4())
+    # Per-turn correlation id for read-only observability payloads. Not used
+    # for API context; only stamped into the turn snapshot.
+    _turn_id = uuid.uuid4().hex
     # Expose the active task_id so tools running mid-turn (e.g. delegate_task
     # in delegate_tool.py) can identify this agent for the cross-agent file
     # state registry.  Set BEFORE any tool dispatch so snapshots taken at
@@ -448,7 +453,7 @@ def run_conversation(
                 _orig_len = len(messages)
                 messages, active_system_prompt = agent._compress_context(
                     messages, system_message, approx_tokens=_preflight_tokens,
-                    task_id=effective_task_id,
+                    task_id=effective_task_id, trigger="preflight",
                 )
                 if len(messages) >= _orig_len:
                     break  # Cannot compress further
@@ -515,6 +520,15 @@ def run_conversation(
 
     # Main conversation loop
     api_call_count = 0
+    # Read-only per-attempt snapshot counters within this turn.
+    # ``_api_call_snapshot_count`` is the outer API-call ordinal (stable
+    # across retries/fallbacks of the same call); ``_api_attempt_number``
+    # increments for every actual request attempt inside one outer call;
+    # ``_turn_snapshot_count`` identifies the first emitted snapshot of the
+    # turn (phase='turn_start') vs everything after it (phase='api_call').
+    _api_call_snapshot_count = 0
+    _api_attempt_number = 0
+    _turn_snapshot_count = 0
     final_response = None
     interrupted = False
     failed = False
@@ -604,6 +618,11 @@ def run_conversation(
     while (api_call_count < agent.max_iterations and agent.iteration_budget.remaining > 0) or agent._budget_grace_call:
         # Reset per-turn checkpoint dedup so each iteration can take one snapshot
         agent._checkpoint_mgr.new_turn()
+
+        # Observability: attempt counter restarts for each outer API call;
+        # every actual request attempt (including retries/fallbacks) emits a
+        # snapshot below (see Phase 3).
+        _api_attempt_number = 0
 
         # Check for interrupt request (e.g., user sent new message)
         if agent._interrupt_requested:
@@ -1093,6 +1112,63 @@ def run_conversation(
                     from unittest.mock import Mock
                     if isinstance(getattr(agent, "client", None), Mock):
                         _use_streaming = False
+
+                # ── Pre-request guards (mirror the helper entry checks) ──
+                # The API helpers reject a pending interrupt or a tripped
+                # cross-turn stale-streak breaker before touching the
+                # network. Run the same guards here BEFORE advancing the
+                # snapshot counters or emitting a snapshot: a rejected
+                # attempt is not a real request attempt, so it must not
+                # consume ``attempt_number``/``api_call_number`` or appear
+                # in observability. Exceptions raised here flow through the
+                # same outer retry/error handlers as errors from the helper
+                # call below; the helpers keep their entry checks as defense
+                # in depth.
+                _check_pre_request_guards(
+                    agent, api_kwargs, streaming=bool(_use_streaming)
+                )
+
+                # ── Context engine: read-only per-attempt snapshot ─────
+                # Emitted immediately before EVERY actual API request
+                # attempt, including inner retries and provider fallbacks
+                # within the same outer call. Attempts skipped by a guard
+                # or request-build failure never reach this point and do
+                # not emit. The first emitted snapshot of the turn uses
+                # phase='turn_start'; all later attempts (retries,
+                # fallbacks, tool-loop follow-ups) use phase='api_call'.
+                # ``api_call_number`` is the outer call ordinal and stays
+                # the same across retries/fallbacks; ``attempt_number``
+                # increments 1,2,... per actual request for that call.
+                # Observation only: engines receive a frozen, secret-free
+                # summary and cannot mutate `messages` or the cached system
+                # prompt (prompt-cache invariant). Hook/build failures are
+                # logged and swallowed so the turn and retries are unaffected.
+                if _api_attempt_number == 0:
+                    _api_call_snapshot_count += 1
+                _api_attempt_number += 1
+                _turn_snapshot_count += 1
+                try:
+                    notify_turn_snapshot(
+                        agent,
+                        messages,
+                        turn_number=agent._user_turn_count,
+                        phase=(
+                            "turn_start"
+                            if _turn_snapshot_count == 1
+                            else "api_call"
+                        ),
+                        api_call_number=_api_call_snapshot_count,
+                        attempt_number=_api_attempt_number,
+                        turn_id=_turn_id,
+                        task_id=effective_task_id,
+                        user_message=original_user_message,
+                        system_prompt=active_system_prompt,
+                    )
+                except Exception:
+                    logger.debug(
+                        "context engine turn snapshot notification failed",
+                        exc_info=True,
+                    )
 
                 if _use_streaming:
                     response = agent._interruptible_streaming_api_call(
@@ -2569,7 +2645,7 @@ def run_conversation(
                         messages, active_system_prompt = agent._compress_context(
                             messages, system_message,
                             approx_tokens=approx_tokens,
-                            task_id=effective_task_id,
+                            task_id=effective_task_id, trigger="overflow",
                         )
                         # Compression created a new session — clear history
                         # so _flush_messages_to_session_db writes compressed
@@ -2759,7 +2835,7 @@ def run_conversation(
                     original_len = len(messages)
                     messages, active_system_prompt = agent._compress_context(
                         messages, system_message, approx_tokens=approx_tokens,
-                        task_id=effective_task_id,
+                        task_id=effective_task_id, trigger="overflow",
                     )
                     # Compression created a new session — clear history
                     # so _flush_messages_to_session_db writes compressed
@@ -2915,7 +2991,7 @@ def run_conversation(
                     original_len = len(messages)
                     messages, active_system_prompt = agent._compress_context(
                         messages, system_message, approx_tokens=approx_tokens,
-                        task_id=effective_task_id,
+                        task_id=effective_task_id, trigger="overflow",
                     )
                     # Compression created a new session — clear history
                     # so _flush_messages_to_session_db writes compressed
@@ -3850,7 +3926,7 @@ def run_conversation(
                     messages, active_system_prompt = agent._compress_context(
                         messages, system_message,
                         approx_tokens=agent.context_compressor.last_prompt_tokens,
-                        task_id=effective_task_id,
+                        task_id=effective_task_id, trigger="auto",
                     )
                     # Compression created a new session — clear history so
                     # _flush_messages_to_session_db writes compressed messages

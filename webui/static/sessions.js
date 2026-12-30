@@ -1024,7 +1024,9 @@ function _setSessionSourceFilter(filter) {
   _selectedSessions.clear();
   _sessionSelectMode = false;
   try { localStorage.setItem('intellect-session-source-filter', next); } catch (_e) {}
-  renderSessionListFromCache();
+  // Source is part of the cursor scope; drop the old cursor/loaded range and
+  // refetch the first page for the newly selected source.
+  _resetSessionListPaginationAndRefresh();
 }
 
 function _restoreSessionSourceFilter() {
@@ -1522,6 +1524,43 @@ function _bumpMessagesGeneration() {
   return _messagesGeneration;
 }
 
+function _messageUidOf(m){
+  if(!m||typeof m!=='object') return '';
+  const raw=m.message_uid;
+  if(raw===null||raw===undefined) return '';
+  return String(raw).trim();
+}
+
+function _oldestMessageUid(messages){
+  for(const m of (Array.isArray(messages)?messages:[])){
+    const uid=_messageUidOf(m);
+    if(uid) return uid;
+  }
+  return '';
+}
+
+// Keep only older rows whose stable message_uid is not already displayed.
+// Rows without UIDs (legacy servers) pass through unchanged so the existing
+// cumulative/index fallback keeps its historical behavior.
+function _newOlderMessagesByUid(olderMsgs, currentMsgs){
+  const seen=new Set();
+  for(const m of (currentMsgs||[])){
+    const uid=_messageUidOf(m);
+    if(uid) seen.add(uid);
+  }
+  const out=[];
+  for(const m of (olderMsgs||[])){
+    if(!m||!m.role) continue;
+    const uid=_messageUidOf(m);
+    if(uid){
+      if(seen.has(uid)) continue;
+      seen.add(uid);
+    }
+    out.push(m);
+  }
+  return out;
+}
+
 async function _loadOlderMessages() {
   if (_loadingOlder || !_messagesTruncated) return;
   const sid = S.session ? S.session.session_id : null;
@@ -1534,73 +1573,150 @@ async function _loadOlderMessages() {
   // rebuilt transcript (#1937).
   const startGeneration = _messagesGeneration;
   try {
-    // Ask the server for a larger authoritative tail window instead of a
-    // separate msg_before page. The same /api/session contract handles both —
-    // post-#2716 the backend always runs the full append-only merge, so a
-    // larger msg_limit on the same call produces the same merged transcript
-    // we'd get by stitching pages, but without client-side index bookkeeping.
-    // Cumulative growth: each "load more" asks for currentLoaded + 30, and the
-    // newly exposed head is what we expose to the user.
-    const requestedLimit = Math.max(_INITIAL_MSG_LIMIT, (S.messages || []).length + _INITIAL_MSG_LIMIT);
-    const data = await api(`/api/session?session_id=${encodeURIComponent(sid)}&messages=1&resolve_model=0&msg_limit=${requestedLimit}`);
-    // Guard: api() may have redirected (401) and returned undefined.
-    if (!data || !data.session) { _loadingOlder = false; return; }
-    //  - response shape sane
-    //  - the active session is still the one we issued the request for.
-    //    Compare against S.session.session_id, NOT _loadingSessionId — the
-    //    latter is null between session loads, leaving a window where a
-    //    stale response could prepend onto the new session's S.messages.
-    if (!data || !data.session) return;
-    if (!S.session || S.session.session_id !== sid) return;
-    if (_loadingSessionId !== null && _loadingSessionId !== sid) return;
-    // Generation guard: another code path (typically jumpToSessionStart →
-    // _ensureAllMessagesLoaded) may have replaced S.messages while we were
-    // awaiting. Prepending older messages onto that replacement would
-    // duplicate the head of the transcript. Detect via the generation
-    // counter and abort cleanly. _oldestIdx and _messagesTruncated were
-    // already reset by the wholesale-replace path, so no rollback needed.
-    if (_messagesGeneration !== startGeneration) return;
-    let responseSession = data.session;
-    let expandedMsgs = (responseSession.messages || []).filter(m => m && m.role);
-    const currentMsgs = (S.messages || []).filter(m => m && m.role);
-    const currentLen = currentMsgs.length;
-    // Suffix-continuity check: the cumulative tail is only safe to wholesale-
-    // replace when our currently-displayed messages are still its suffix. If
-    // the server appended new messages (or merge filtered something) while we
-    // were awaiting, the suffix won't line up — fall back to the legacy
-    // msg_before page so we never drop visible older messages on the floor.
-    let tailMatches = expandedMsgs.length >= currentLen;
-    if (tailMatches && currentLen > 0) {
-      const start = expandedMsgs.length - currentLen;
-      for (let i = 0; i < currentLen; i++) {
-        if (!_sameTranscriptMessage(expandedMsgs[start + i], currentMsgs[i])) {
-          tailMatches = false;
-          break;
+    const initialMsgs = (S.messages || []).filter(m => m && m.role);
+    const oldestUid = _oldestMessageUid(initialMsgs);
+    let responseSession = null;
+    let olderMsgs = null;
+    let nextMessages = null;
+    let usedUidCursor = false;
+    let uidCursorError = null;
+
+    if (oldestUid) {
+      // Primary path: stable UID cursor. Returns the page strictly older than
+      // the anchor message, independent of numeric indices — so messages
+      // appended to the tail while the reader scrolls cannot shift the page
+      // or cause duplicates/omissions.
+      let uidData = null;
+      try {
+        uidData = await api(`/api/session?session_id=${encodeURIComponent(sid)}&messages=1&resolve_model=0&msg_before_uid=${encodeURIComponent(oldestUid)}&msg_limit=${_INITIAL_MSG_LIMIT}`);
+      } catch (uidErr) {
+        if (uidErr && uidErr.status === 400) {
+          // Unknown/stale UID anchor (e.g. transcript rewritten server-side).
+          // Remember the rejection and fall through to the numeric/cumulative
+          // fallback once instead of retrying the dead cursor on every scroll.
+          uidCursorError = uidErr;
+        } else {
+          throw uidErr;
+        }
+      }
+      // Guard: api() may have redirected (401) and returned undefined.
+      if (!uidData && !uidCursorError) { _loadingOlder = false; return; }
+      if (uidData && !uidData.session) { _loadingOlder = false; return; }
+      if (uidData) {
+        //  - response shape sane
+        //  - the active session is still the one we issued the request for.
+        //    Compare against S.session.session_id, NOT _loadingSessionId — the
+        //    latter is null between session loads, leaving a window where a
+        //    stale response could prepend onto the new session's S.messages.
+        if (!S.session || S.session.session_id !== sid) return;
+        if (_loadingSessionId !== null && _loadingSessionId !== sid) return;
+        // Generation guard: another code path (typically jumpToSessionStart →
+        // _ensureAllMessagesLoaded) may have replaced S.messages while we were
+        // awaiting. Prepending older messages onto that replacement would
+        // duplicate the head of the transcript. Detect via the generation
+        // counter and abort cleanly.
+        if (_messagesGeneration !== startGeneration) return;
+        const uidSession = uidData.session;
+        // Old servers ignore the unknown msg_before_uid param and return a
+        // plain tail window without the UID boundary fields. Detect that and
+        // fall through to the legacy cumulative msg_limit path.
+        const uidCursorSupported = ('_oldest_message_uid' in uidSession) || ('_newest_message_uid' in uidSession);
+        if (uidCursorSupported) {
+          const anchorStillPresent = (S.messages || []).some(m => _messageUidOf(m) === oldestUid);
+          if (!anchorStillPresent) return;
+          responseSession = uidSession;
+          const pageMsgs = (uidSession.messages || []).filter(m => m && m.role);
+          olderMsgs = _newOlderMessagesByUid(pageMsgs, S.messages);
+          nextMessages = olderMsgs.length ? [...olderMsgs, ...(S.messages || []).filter(m => m && m.role)] : null;
+          usedUidCursor = true;
         }
       }
     }
-    let olderCount = Math.max(0, expandedMsgs.length - currentLen);
-    let olderMsgs = expandedMsgs.slice(0, olderCount);
-    let nextMessages = expandedMsgs;
-    if (!tailMatches) {
-      // Race fallback: keep the legacy index-page request as the
-      // correctness-preserving alternative. Same guards reapplied because
-      // we just awaited again.
-      const fallback = await api(`/api/session?session_id=${encodeURIComponent(sid)}&messages=1&resolve_model=0&msg_before=${_oldestIdx}&msg_limit=${_INITIAL_MSG_LIMIT}`);
-      if (!fallback || !fallback.session) { _loadingOlder = false; return; }
+
+    if (!usedUidCursor) {
+      // Fallback path (old browser/response without UIDs): ask the server for
+      // a larger authoritative tail window. The same /api/session contract
+      // handles both — post-#2716 the backend always runs the full append-only
+      // merge, so a larger msg_limit produces the same merged transcript we'd
+      // get by stitching pages, but without client-side index bookkeeping.
+      // Cumulative growth: each "load more" asks for currentLoaded + 30, and
+      // the newly exposed head is what we expose to the user.
+      const requestedLimit = Math.max(_INITIAL_MSG_LIMIT, (S.messages || []).length + _INITIAL_MSG_LIMIT);
+      const data = await api(`/api/session?session_id=${encodeURIComponent(sid)}&messages=1&resolve_model=0&msg_limit=${requestedLimit}`);
+      // Guard: api() may have redirected (401) and returned undefined.
+      if (!data || !data.session) { _loadingOlder = false; return; }
       if (!S.session || S.session.session_id !== sid) return;
       if (_loadingSessionId !== null && _loadingSessionId !== sid) return;
       if (_messagesGeneration !== startGeneration) return;
-      responseSession = fallback.session;
-      olderMsgs = (responseSession.messages || []).filter(m => m && m.role);
-      nextMessages = [...olderMsgs, ...S.messages];
+      responseSession = data.session;
+      const expandedMsgs = (responseSession.messages || []).filter(m => m && m.role);
+      const currentMsgs = (S.messages || []).filter(m => m && m.role);
+      const currentLen = currentMsgs.length;
+      // Suffix-continuity check: the cumulative tail is only safe to wholesale-
+      // replace when our currently-displayed messages are still its suffix. If
+      // the server appended new messages (or merge filtered something) while we
+      // were awaiting, the suffix won't line up — fall back to a page request
+      // so we never drop visible older messages on the floor.
+      let tailMatches = expandedMsgs.length >= currentLen;
+      if (tailMatches && currentLen > 0) {
+        const start = expandedMsgs.length - currentLen;
+        for (let i = 0; i < currentLen; i++) {
+          if (!_sameTranscriptMessage(expandedMsgs[start + i], currentMsgs[i])) {
+            tailMatches = false;
+            break;
+          }
+        }
+      }
+      const olderCount = Math.max(0, expandedMsgs.length - currentLen);
+      olderMsgs = expandedMsgs.slice(0, olderCount);
+      nextMessages = expandedMsgs;
+      if (!tailMatches) {
+        // Race fallback: prefer a UID-anchored page when the oldest local row
+        // and the server both support UID cursors, then degrade to the legacy
+        // numeric msg_before page. Same guards reapplied because we just
+        // awaited again.
+        let fallback = null;
+        const fallbackOldestUid = _oldestMessageUid(currentMsgs);
+        if (!uidCursorError && fallbackOldestUid) {
+          const uidFallback = await api(`/api/session?session_id=${encodeURIComponent(sid)}&messages=1&resolve_model=0&msg_before_uid=${encodeURIComponent(fallbackOldestUid)}&msg_limit=${_INITIAL_MSG_LIMIT}`);
+          if (uidFallback && uidFallback.session && (('_oldest_message_uid' in uidFallback.session) || ('_newest_message_uid' in uidFallback.session))) {
+            fallback = uidFallback;
+          }
+        }
+        if (!fallback) {
+          fallback = await api(`/api/session?session_id=${encodeURIComponent(sid)}&messages=1&resolve_model=0&msg_before=${_oldestIdx}&msg_limit=${_INITIAL_MSG_LIMIT}`);
+        }
+        if (!fallback || !fallback.session) { _loadingOlder = false; return; }
+        if (!S.session || S.session.session_id !== sid) return;
+        if (_loadingSessionId !== null && _loadingSessionId !== sid) return;
+        if (_messagesGeneration !== startGeneration) return;
+        responseSession = fallback.session;
+        const fallbackMsgs = _newOlderMessagesByUid(
+          (responseSession.messages || []).filter(m => m && m.role),
+          S.messages
+        );
+        olderMsgs = fallbackMsgs;
+        nextMessages = [...fallbackMsgs, ...(S.messages || []).filter(m => m && m.role)];
+      }
     }
-    if (!olderMsgs.length) { _messagesTruncated = !!responseSession._messages_truncated; return; }
-    // Replace with the larger tail window and preserve scroll as if older
-    // messages were prepended. When the suffix check fails, nextMessages
-    // already encodes the legacy prepend fallback so the visible behavior
-    // matches the old msg_before page path exactly.
-    // Use $('messages') — the scrollable container (#msgInner is not scrollable).
+
+    if (!olderMsgs || !olderMsgs.length) {
+      _messagesTruncated = !!responseSession._messages_truncated;
+      _oldestIdx = responseSession._messages_offset || 0;
+      if (uidCursorError) {
+        // The UID anchor was rejected and the cumulative fallback found no
+        // older rows. Stop paging and tell the user rather than retrying the
+        // same dead cursor indefinitely.
+        _messagesTruncated = false;
+        if (typeof showToast === 'function') {
+          showToast(t('session_load_older_failed', uidCursorError.message || String(uidCursorError)), 3500, 'error');
+        }
+      }
+      return;
+    }
+    // Prepend/replace with the older window and preserve scroll as if older
+    // messages were prepended. Use $('messages') — the scrollable container
+    // (#msgInner is not scrollable).
     const container = $('messages');
     const prevScrollH = container ? container.scrollHeight : 0;
     S.messages = nextMessages;
@@ -1630,6 +1746,9 @@ async function _loadOlderMessages() {
     _messagesTruncated = !!responseSession._messages_truncated;
     _oldestIdx = responseSession._messages_offset || 0;
     renderMessages({ preserveScroll: true });
+    // Topbar "N messages" reflects loaded renderable rows; update it when
+    // older history expands the transcript (was stale after load-older).
+    if (typeof syncTopbar === 'function') syncTopbar();
     if (container) {
       // Prepending older messages must not teleport the reader. Preserve the
       // currently visible viewport by adding the inserted height to scrollTop.
@@ -1643,6 +1762,15 @@ async function _loadOlderMessages() {
     _scrollPinned = false;
   } catch(e) {
     console.warn('_loadOlderMessages failed:', e);
+    if (e && e.status === 400) {
+      // Unknown msg_before_uid / rejected page request: never leave
+      // _messagesTruncated=true so the next scroll triggers the same failure
+      // again. Disable further older-message paging and surface a toast.
+      _messagesTruncated = false;
+      if (typeof showToast === 'function') {
+        showToast(t('session_load_older_failed', e.message || String(e)), 3500, 'error');
+      }
+    }
   } finally {
     // Always clear the loading lock. If the user switched sessions while
     // this request was in flight, loadSession() already set _loadingOlder=false
@@ -1704,6 +1832,7 @@ async function _ensureAllMessagesLoaded() {
     if (S.session && S.session.session_id === sid) {
       S.session.message_count = Number(data.session.message_count || msgs.length);
     }
+    if (typeof syncTopbar === 'function') syncTopbar();
   } finally {
     _loadingOlder = false;
   }
@@ -1727,6 +1856,19 @@ let _showAllProfiles = false;  // false = filter to active profile only
 let _otherProfileCount = 0;       // count of sessions from other profiles (server-reported)
 let _sessionSourceFilter = 'webui';  // 'webui' keeps WebUI chats separate from read-only CLI sessions
 _restoreSessionSourceFilter();
+// Cursor pagination state for the no-search session list. The backend accepts
+// limit (1..500) + opaque cursor + scope filters and returns counts/total/
+// focus_session; a scope change invalidates the cursor so we reset this state.
+const SESSION_LIST_PAGE_SIZE = 50;
+const SESSION_LIST_MAX_LIMIT = 500;
+let _sessionListNextCursor = null;
+let _sessionListHasMore = false;
+let _sessionListLoadedLimit = SESSION_LIST_PAGE_SIZE;
+let _sessionListLoadingMore = false;
+let _sessionListCounts = null;  // server-reported {webui,cli,archived,unassigned}
+let _sessionListTotal = 0;
+let _sessionListRequestedScopeKey = null;  // scope key of the last list request
+let _sessionListSearchRefreshTimer = null;
 let _sessionActionMenu = null;
 let _sessionActionAnchor = null;
 let _sessionActionSessionId = null;
@@ -1953,7 +2095,7 @@ function _renderBatchActionBar(){
       ids.forEach(_clearHandoffStorageForSession);
       if(S.session&&ids.includes(S.session.session_id)){
         S.session=null;S.messages=[];S.entries=[];clearSavedWebuiSessionIds();
-        const remaining=await api('/api/sessions');
+        const remaining=await api('/api/sessions?limit=1');
         if(remaining.sessions&&remaining.sessions.length){await loadSession(remaining.sessions[0].session_id);}
         else{$('msgInner').innerHTML='';$('emptyState').style.display='';}
       }
@@ -2386,7 +2528,8 @@ function _schedulePendingSessionListApply(){
     const payload=_pendingSessionListPayload;
     _pendingSessionListPayload=null;
     if(payload.gen!==_renderSessionListGen) return;
-    _applySessionListPayload(payload.sessData,payload.projData);
+    if(payload.scopeKey&&payload.scopeKey!==_sessionListScopeKey()) return;
+    _applySessionListPayload(payload.sessData,payload.projData,{scopeKey:payload.scopeKey});
   }, Math.max(120, SESSION_LIST_INTERACTION_IDLE_MS));
 }
 
@@ -2438,27 +2581,270 @@ function _filterSessionsForCurrentMember(rows){
   return Array.isArray(rows)?rows:[];
 }
 
-function _applySessionListPayload(sessData, projData){
+function _sessionListSearchQuery(){
+  const el=(typeof $==='function')?$('sessionSearch'):document.getElementById('sessionSearch');
+  return el&&el.value?String(el.value).trim():'';
+}
+
+function _sessionListEffectiveSourceFilter(){
+  if(_sessionSourceFilter==='cli' && (typeof window==='undefined' || !window._showCliSessions)) return 'webui';
+  return _sessionSourceFilter==='cli'?'cli':'webui';
+}
+
+function _sessionListScopeKey(){
+  return JSON.stringify({
+    all_profiles:Boolean(_showAllProfiles),
+    active_profile:(typeof S!=='undefined'&&S&&S.activeProfile)?S.activeProfile:null,
+    show_cli_sessions:Boolean(typeof window!=='undefined'&&window._showCliSessions),
+    source_kind:_sessionListEffectiveSourceFilter(),
+    project_id:_activeProject||null,
+    include_archived:Boolean(_showArchived),
+    q:_sessionListSearchQuery(),
+  });
+}
+
+function _resetSessionListPagination(){
+  _sessionListNextCursor=null;
+  _sessionListHasMore=false;
+  _sessionListLoadedLimit=SESSION_LIST_PAGE_SIZE;
+  _sessionListLoadingMore=false;
+  _sessionListCounts=null;
+  _sessionListTotal=0;
+  _pendingSessionListPayload=null;
+}
+
+function _resetSessionListPaginationAndRefresh(){
+  _resetSessionListPagination();
+  renderSessionListFromCache();
+  void renderSessionList();
+}
+
+function _setShowAllProfiles(enabled){
+  const next=Boolean(enabled);
+  if(_showAllProfiles===next) return;
+  _showAllProfiles=next;
+  _resetSessionListPaginationAndRefresh();
+}
+if(typeof window!=='undefined') window._setShowAllProfiles=_setShowAllProfiles;
+
+function _setSessionProjectFilter(projectId){
+  _activeProject=projectId||null;
+  _resetSessionListPaginationAndRefresh();
+}
+
+function _setSessionArchivedFilter(enabled){
+  const next=Boolean(enabled);
+  if(_showArchived===next) return;
+  _showArchived=next;
+  _resetSessionListPaginationAndRefresh();
+}
+
+function _buildSessionListQuery(opts={}){
+  const params=new URLSearchParams();
+  if(_showAllProfiles) params.set('all_profiles','1');
+  params.set('source_kind',_sessionListEffectiveSourceFilter());
+  if(_activeProject) params.set('project_id',_activeProject);
+  params.set('include_archived',_showArchived?'1':'0');
+  const q=_sessionListSearchQuery();
+  if(q) params.set('q',q);
+  const focusSid=(typeof _activeSessionIdForSidebar==='function')?_activeSessionIdForSidebar():null;
+  if(focusSid) params.set('focus_session_id',focusSid);
+  const limit=Number(opts&&opts.limit);
+  if(Number.isFinite(limit)&&limit>0){
+    params.set('limit',String(Math.min(Math.max(1,Math.round(limit)),SESSION_LIST_MAX_LIMIT)));
+    const cursor=opts&&opts.cursor;
+    if(cursor) params.set('cursor',String(cursor));
+  }
+  return params;
+}
+
+function _normalizeSessionListCounts(raw){
+  if(!raw||typeof raw!=='object') return null;
+  const out={};
+  for(const key of ['webui','cli','archived','unassigned']){
+    const rawValue=raw[key];
+    if(rawValue===null||rawValue===undefined||rawValue==='') continue;
+    const n=Number(rawValue);
+    if(Number.isFinite(n)) out[key]=n;
+  }
+  return Object.keys(out).length?out:null;
+}
+
+function _sessionListServerCount(key){
+  if(!_sessionListCounts||typeof _sessionListCounts!=='object') return null;
+  const rawValue=_sessionListCounts[key];
+  if(rawValue===null||rawValue===undefined||rawValue==='') return null;
+  const n=Number(rawValue);
+  return Number.isFinite(n)?n:null;
+}
+
+function _sessionListPayloadRows(sessData){
+  const rows=_filterSessionsForCurrentMember((sessData&&sessData.sessions)||[]);
+  const focus=sessData&&sessData.focus_session;
+  if(focus&&typeof focus==='object'&&focus.session_id){
+    const focusRows=_filterSessionsForCurrentMember([focus]);
+    const focusRow=focusRows[0];
+    if(focusRow&&!rows.some(s=>s&&s.session_id===focusRow.session_id)) rows.push(focusRow);
+  }
+  return rows;
+}
+
+function _mergeAppendedSessionRow(local, fetched){
+  if(!local||!_isOptimisticFirstTurnSessionRow(local)) return {...local,...fetched};
+  const fetchedIsServerIdle=_isServerIdleSessionRow(fetched);
+  const keepLocalOptimistic=fetchedIsServerIdle?false:_shouldKeepLocalOnlyOptimisticSessionRow(local);
+  const localCount=Number(local.message_count||0);
+  const fetchedCount=Number(fetched.message_count||0);
+  const localTs=Number(local.last_message_at||local.updated_at||0);
+  const fetchedTs=Number(fetched.last_message_at||fetched.updated_at||0);
+  if(!keepLocalOptimistic&&typeof _dropStaleOptimisticSessionRow==='function') _dropStaleOptimisticSessionRow(fetched.session_id);
+  return {
+    ...local,
+    ...fetched,
+    title:keepLocalOptimistic?(local.title||fetched.title):fetched.title,
+    message_count:keepLocalOptimistic?Math.max(localCount,fetchedCount):fetchedCount,
+    last_message_at:keepLocalOptimistic?Math.max(localTs,fetchedTs):fetchedTs,
+    updated_at:keepLocalOptimistic?Math.max(Number(local.updated_at||0),Number(fetched.updated_at||0),localTs,fetchedTs):Number(fetched.updated_at||fetchedTs||0),
+    active_stream_id:fetchedIsServerIdle?null:(keepLocalOptimistic?(fetched.active_stream_id||local.active_stream_id||null):null),
+    pending_user_message:fetchedIsServerIdle?null:(keepLocalOptimistic?(fetched.pending_user_message||local.pending_user_message||null):null),
+    pending_started_at:fetchedIsServerIdle?null:(keepLocalOptimistic?(fetched.pending_started_at||local.pending_started_at||null):null),
+    is_streaming:fetchedIsServerIdle?false:Boolean(fetched.is_streaming||(keepLocalOptimistic&&(local.is_streaming||_isSessionLocallyStreaming(local)))),
+  };
+}
+
+function _sessionListAppendRows(existing, incoming){
+  const merged=Array.isArray(existing)?existing.slice():[];
+  const indexBySid=new Map();
+  merged.forEach((s,idx)=>{ if(s&&s.session_id) indexBySid.set(s.session_id,idx); });
+  for(const row of incoming||[]){
+    if(!row||typeof row!=='object') continue;
+    const sid=row.session_id;
+    if(!sid){ merged.push(row); continue; }
+    const idx=indexBySid.get(sid);
+    if(idx===undefined){
+      indexBySid.set(sid,merged.length);
+      merged.push(row);
+    }else{
+      merged[idx]=_mergeAppendedSessionRow(merged[idx], row);
+    }
+  }
+  return merged;
+}
+
+async function _fetchSessionListForRefresh(requestedLimit){
+  const totalLimit=Math.max(SESSION_LIST_PAGE_SIZE, Number(requestedLimit)||SESSION_LIST_PAGE_SIZE);
+  // Capture the render generation and scope this loop belongs to. A newer
+  // renderSessionList() or a filter/scope change aborts further page fetches
+  // instead of letting a stale loop issue up to 128 requests.
+  const gen=_renderSessionListGen;
+  const scopeKey=_sessionListScopeKey();
+  const seenCursors=new Set();
+  let remaining=totalLimit;
+  let firstPage=null;
+  let mergedRows=[];
+  let cursor=null;
+  let hasMore=false;
+  let pageLimit=Math.min(totalLimit,SESSION_LIST_MAX_LIMIT);
+  for(let pass=0;pass<128;pass+=1){
+    if(gen!==_renderSessionListGen||scopeKey!==_sessionListScopeKey()) return null;
+    if(cursor){
+      if(seenCursors.has(cursor)){
+        // A repeated cursor would loop forever against a broken server
+        // response; stop and surface the rows already accumulated.
+        hasMore=false;
+        cursor=null;
+        break;
+      }
+      seenCursors.add(cursor);
+    }
+    const params=_buildSessionListQuery({limit:pageLimit,cursor});
+    const data=await api('/api/sessions?'+params.toString());
+    if(gen!==_renderSessionListGen||scopeKey!==_sessionListScopeKey()) return null;
+    if(!data||!Array.isArray(data.sessions)){
+      throw new Error('Invalid session list response');
+    }
+    if(pass===0) firstPage=data;
+    const rows=(data&&Array.isArray(data.sessions))?data.sessions:[];
+    mergedRows=pass===0?rows.slice():_sessionListAppendRows(mergedRows,rows);
+    cursor=(data&&typeof data.next_cursor==='string'&&data.next_cursor)?data.next_cursor:null;
+    hasMore=Boolean(data&&data.has_more&&cursor);
+    remaining=totalLimit-mergedRows.length;
+    // Normal refresh: one request with limit=_sessionListLoadedLimit and no
+    // cursor. Extra pages only kick in once the loaded range exceeds the
+    // server's single-request cap (500), so refresh never drops loaded pages.
+    if(!hasMore||remaining<=0||!rows.length){
+      return {...(firstPage||{}),sessions:mergedRows,limit:totalLimit,has_more:hasMore,next_cursor:cursor};
+    }
+    pageLimit=Math.min(SESSION_LIST_PAGE_SIZE,remaining);
+  }
+  return {...(firstPage||{}),sessions:mergedRows,limit:totalLimit,has_more:hasMore,next_cursor:cursor};
+}
+
+function _applySessionListPayload(sessData, projData, opts={}){
+  const append=Boolean(opts&&opts.append);
+  const payload=sessData||{};
+  const incomingRows=_sessionListPayloadRows(payload);
+  const serverCounts=_normalizeSessionListCounts(payload.counts);
+  const payloadLimit=Number(payload.limit);
+  const nextCursor=(typeof payload.next_cursor==='string'&&payload.next_cursor)?payload.next_cursor:null;
+  const hasMore=Boolean(payload.has_more&&nextCursor);
+  if(append){
+    // Append mode keeps already-loaded pages, projects and the server clock
+    // intact; it only merges the new page (deduped by session_id) and advances
+    // pagination state.
+    _reconcileActiveSessionIdleStateFromList(incomingRows);
+    _allSessions=_sessionListAppendRows(_allSessions, incomingRows);
+    _markPollingCompletionUnreadTransitions(incomingRows);
+    _sessionListLoadingMore=false;
+    _sessionListNextCursor=nextCursor;
+    _sessionListHasMore=hasMore;
+    if(Number.isFinite(payloadLimit)&&payloadLimit>0) _sessionListLoadedLimit+=payloadLimit;
+    else _sessionListLoadedLimit+=SESSION_LIST_PAGE_SIZE;
+    if(serverCounts) _sessionListCounts=serverCounts;
+    if(Number.isFinite(Number(payload.total))) _sessionListTotal=Number(payload.total);
+    const isStreaming=_allSessions.some(s=>Boolean(s&&s.is_streaming));
+    if(isStreaming){
+      startStreamingPoll();
+    }else{
+      stopStreamingPoll();
+    }
+    ensureSessionTimeRefreshPoll();
+    ensureActiveSessionExternalRefreshPoll();
+    ensureSessionEventsSSE();
+    renderSessionListFromCache();
+    return;
+  }
   // Server's other_profile_count tells us how many sessions exist outside the
   // active profile so the "Show N from other profiles" toggle can render
   // without a second round-trip. Stashed on the module for renderSessionListFromCache.
-  _otherProfileCount = sessData.other_profile_count || 0;
+  _otherProfileCount = payload.other_profile_count || 0;
   // Capture server clock for clock-skew compensation (issue #1144).
   // server_time is epoch seconds from the server's time.time().
   // _serverTimeDelta = client - server, so (Date.now() - _serverTimeDelta)
   // gives an approximation of the current server time.
-  if (typeof sessData.server_time === 'number' && sessData.server_time > 0) {
-    _serverTimeDelta = Date.now() - (sessData.server_time * 1000);
+  if (typeof payload.server_time === 'number' && payload.server_time > 0) {
+    _serverTimeDelta = Date.now() - (payload.server_time * 1000);
   }
-  if (typeof sessData.server_tz === 'string') {
-    _serverTz = sessData.server_tz;
+  if (typeof payload.server_tz === 'string') {
+    _serverTz = payload.server_tz;
   }
-  const serverSessions=_filterSessionsForCurrentMember(sessData.sessions||[]);
+  const serverSessions=incomingRows;
   _reconcileActiveSessionIdleStateFromList(serverSessions);
   _allSessions = _mergeOptimisticFirstTurnSessions(serverSessions);
   _reconcileActiveSessionWithSidebarScope();
   _clearLineageReportCache();
-  _allProjects = projData.projects||[];
+  _allProjects = (projData && projData.projects) || [];
+  _sessionListLoadingMore=false;
+  _sessionListCounts=serverCounts;
+  _sessionListTotal=Number.isFinite(Number(payload.total))?Number(payload.total):0;
+  if(Number.isFinite(payloadLimit)&&payloadLimit>0){
+    _sessionListLoadedLimit=payloadLimit;
+  }else{
+    // Full (search) responses are not cursor-paged; the next paged load starts fresh.
+    _sessionListLoadedLimit=SESSION_LIST_PAGE_SIZE;
+  }
+  _sessionListNextCursor=nextCursor;
+  _sessionListHasMore=hasMore;
   _markPollingCompletionUnreadTransitions(_allSessions);
   const isStreaming = _allSessions.some(s => Boolean(s && s.is_streaming));
   if (isStreaming) {
@@ -2476,25 +2862,77 @@ function _applySessionListPayload(sessData, projData){
   renderSessionListFromCache();  // no-ops if rename is in progress
 }
 
+async function loadMoreSessions(){
+  if(_sessionListLoadingMore) return;
+  const cursor=_sessionListNextCursor;
+  if(!_sessionListHasMore||!cursor) return;
+  const gen=_renderSessionListGen;
+  const scopeKey=_sessionListScopeKey();
+  _sessionListLoadingMore=true;
+  renderSessionListFromCache();
+  let applied=false;
+  try{
+    const params=_buildSessionListQuery({limit:SESSION_LIST_PAGE_SIZE,cursor});
+    const sessData=await api('/api/sessions?'+params.toString());
+    if(!sessData||!Array.isArray(sessData.sessions)){
+      throw new Error('Invalid session list response');
+    }
+    // Discard stale page if a newer renderSessionList() started meanwhile.
+    if(gen!==_renderSessionListGen) return;
+    if(scopeKey!==_sessionListScopeKey()) return;
+    _applySessionListPayload(sessData,null,{append:true});
+    applied=true;
+  }catch(e){
+    // Keep the cursor so the failed page can be retried.
+    if(gen===_renderSessionListGen&&typeof showToast==='function'){
+      showToast(t('session_load_more_failed', e&&e.message?e.message:String(e)),3500,'error');
+    }
+    console.warn('loadMoreSessions',e);
+  }finally{
+    if(!applied){
+      _sessionListLoadingMore=false;
+      if(gen===_renderSessionListGen) renderSessionListFromCache();
+    }
+  }
+}
+if(typeof window!=='undefined') window.loadMoreSessions=loadMoreSessions;
+
 async function renderSessionList(opts={}){
   const deferWhileInteracting=Boolean(opts&&opts.deferWhileInteracting);
   const _gen = ++_renderSessionListGen;
   if(!deferWhileInteracting) _pendingSessionListPayload=null;
   try{
-    if(!($('sessionSearch').value||'').trim()) _contentSearchResults = [];
+    const searchQuery=_sessionListSearchQuery();
+    if(!searchQuery) _contentSearchResults = [];
+    const scopeKey=_sessionListScopeKey();
+    if(scopeKey!==_sessionListRequestedScopeKey){
+      _resetSessionListPagination();
+      _sessionListRequestedScopeKey=scopeKey;
+    }
     const allProfilesQS = _showAllProfiles ? '?all_profiles=1' : '';
+    // No search: cursor-paged default (first page 50; refreshes ask for the
+    // already-loaded range). With a search query: fetch the full scoped list
+    // (no limit/cursor) so title+content search stays complete.
+    const sessionsRequest=searchQuery
+      ? api('/api/sessions?'+_buildSessionListQuery({}).toString())
+      : _fetchSessionListForRefresh(_sessionListLoadedLimit);
     const [sessData, projData] = await Promise.all([
-      api('/api/sessions' + allProfilesQS),
+      sessionsRequest,
       api('/api/projects' + allProfilesQS),
     ]);
+    // A stale/aborted refresh loop returns null; the newer render owns the list.
+    if(!sessData) return;
     // Discard stale response — a newer renderSessionList() call superseded us.
     if (_gen !== _renderSessionListGen) return;
+    // Scope changed while the request was in flight (e.g. a debounced search
+    // refresh is pending); let the newer scope own the list.
+    if (scopeKey !== _sessionListScopeKey()) return;
     if(deferWhileInteracting&&_isSessionListUserInteracting()){
-      _pendingSessionListPayload={gen:_gen,sessData,projData};
+      _pendingSessionListPayload={gen:_gen,sessData,projData,scopeKey};
       _schedulePendingSessionListApply();
       return;
     }
-    _applySessionListPayload(sessData,projData);
+    _applySessionListPayload(sessData,projData,{scopeKey});
   }catch(e){console.warn('renderSessionList',e);}
 }
 
@@ -2874,13 +3312,22 @@ function _sessionSearchContentPreview(session, query){
 function filterSessions(){
   // Immediate client-side title filter (no flicker)
   // Debounced content search via API for message text
-  const q = ($('sessionSearch').value || '').trim();
+  const q = _sessionListSearchQuery();
   // Show/hide the clear button based on whether the filter has content
   const clearBtn = $('sessionSearchClear');
   if(clearBtn) clearBtn.hidden = !q;
   if(q!==_lastSessionSearchQuery){
     _lastSessionSearchQuery=q;
     _hideSearchPreviewsAfterSelect=false;
+    // Search toggles between cursor-paged (empty q) and full scoped fetch
+    // (non-empty q): reset pagination and refetch after a short debounce.
+    _resetSessionListPagination();
+    clearTimeout(_sessionListSearchRefreshTimer);
+    _sessionListSearchRefreshTimer = setTimeout(() => {
+      _sessionListSearchRefreshTimer = null;
+      if(_sessionListSearchQuery()!==q) return;
+      if(typeof renderSessionList==='function') void renderSessionList();
+    }, 250);
   }
   renderSessionListFromCache();
   clearTimeout(_searchDebounceTimer);
@@ -3507,8 +3954,16 @@ function renderSessionListFromCache(){
     (activeSidForSidebar&&s.session_id===activeSidForSidebar) ||
     (S.session&&s.session_id===S.session.session_id&&(S.session.message_count||0)>0)
   );
-  const webuiSessionCount = withMessages.filter(s=>!_isCliSession(s)).length;
-  const cliSessionCount = withMessages.filter(s=>_isCliSession(s)).length;
+  // Prefer the server's scope-wide counts (correct even when only one page is
+  // loaded); fall back to the legacy client-side calculation if absent.
+  const serverWebuiCount=_sessionListServerCount('webui');
+  const serverCliCount=_sessionListServerCount('cli');
+  const webuiSessionCount = serverWebuiCount!==null
+    ? serverWebuiCount
+    : withMessages.filter(s=>!_isCliSession(s)).length;
+  const cliSessionCount = serverCliCount!==null
+    ? serverCliCount
+    : withMessages.filter(s=>_isCliSession(s)).length;
   if(_sessionSourceFilter==='cli' && !window._showCliSessions && cliSessionCount===0){
     _sessionSourceFilter='webui';
   }
@@ -3534,7 +3989,10 @@ function renderSessionListFromCache(){
   const sessionsRaw=_showArchived?projectFiltered:projectFiltered.filter(s=>!s.archived);
   const sessions=_attachChildSessionsToSidebarRows(_collapseSessionLineageForSidebar(sessionsRaw), sessionsRaw);
   _syncSidebarExpansionForActiveSession(sessions, activeSidForSidebar);
-  const archivedCount=projectFiltered.filter(s=>s.archived).length;
+  const serverArchivedCount=_sessionListServerCount('archived');
+  const archivedCount=serverArchivedCount!==null
+    ? serverArchivedCount
+    : projectFiltered.filter(s=>s.archived).length;
   const list=$('sessionList');
   const animateRefresh=_sessionListRefreshAnimationPending;
   _sessionListRefreshAnimationPending=false;
@@ -3579,7 +4037,10 @@ function renderSessionListFromCache(){
   }
   // Project filter bar — show when there are real projects OR there are
   // unassigned sessions (so the Unassigned chip has something to filter to).
-  const hasUnprojected=profileFiltered.some(s=>!s.project_id);
+  const serverUnassignedCount=_sessionListServerCount('unassigned');
+  const hasUnprojected=serverUnassignedCount!==null
+    ? serverUnassignedCount>0
+    : profileFiltered.some(s=>!s.project_id);
   if(_allProjects.length>0||hasUnprojected){
     const bar=document.createElement('div');
     bar.className='project-bar';
@@ -3587,7 +4048,7 @@ function renderSessionListFromCache(){
     const allChip=document.createElement('span');
     allChip.className='project-chip'+(!_activeProject?' active':'');
     allChip.textContent='All';
-    allChip.onclick=()=>{_activeProject=null;renderSessionListFromCache();};
+    allChip.onclick=()=>{_setSessionProjectFilter(null);};
     bar.appendChild(allChip);
     // "Unassigned" chip — only when there are sessions with no project to
     // filter to. Hidden in the common case where every session is already
@@ -3597,7 +4058,7 @@ function renderSessionListFromCache(){
       noneChip.className='project-chip no-project'+(_activeProject===NO_PROJECT_FILTER?' active':'');
       noneChip.textContent='Unassigned';
       noneChip.title='Show conversations not yet assigned to a project';
-      noneChip.onclick=()=>{_activeProject=NO_PROJECT_FILTER;renderSessionListFromCache();};
+      noneChip.onclick=()=>{_setSessionProjectFilter(NO_PROJECT_FILTER);};
       bar.appendChild(noneChip);
     }
     // Project chips
@@ -3616,7 +4077,7 @@ function renderSessionListFromCache(){
       let _pClickTimer=null;
       chip.onclick=(e)=>{
         clearTimeout(_pClickTimer);
-        _pClickTimer=setTimeout(()=>{_pClickTimer=null;_activeProject=p.project_id;renderSessionListFromCache();},220);
+        _pClickTimer=setTimeout(()=>{_pClickTimer=null;_setSessionProjectFilter(p.project_id);},220);
       };
       chip.ondblclick=(e)=>{e.stopPropagation();clearTimeout(_pClickTimer);_pClickTimer=null;_startProjectRename(p,chip);};
       chip.oncontextmenu=(e)=>{e.preventDefault();_showProjectContextMenu(e,p,chip);};
@@ -3639,7 +4100,7 @@ function renderSessionListFromCache(){
     const toggle=document.createElement('div');
     toggle.style.cssText='font-size:10px;padding:4px 10px;color:var(--muted);cursor:pointer;text-align:center;opacity:.7;';
     toggle.textContent=_showArchived?'Hide archived':'Show '+archivedCount+' archived';
-    toggle.onclick=()=>{_showArchived=!_showArchived;renderSessionListFromCache();};
+    toggle.onclick=()=>{_setSessionArchivedFilter(!_showArchived);};
     list.appendChild(toggle);
   }
   // Empty state for active project filter
@@ -3783,6 +4244,23 @@ function renderSessionListFromCache(){
     toggleBtn.textContent=t('session_select_mode');
     toggleBtn.onclick=(e)=>{e.stopPropagation();toggleSessionSelectMode();};
     list.appendChild(toggleBtn);
+  }
+  // Cursor pagination footer: only when the server reports another page.
+  if(_sessionListHasMore&&_sessionListNextCursor){
+    const moreBtn=document.createElement('button');
+    moreBtn.type='button';
+    moreBtn.id='sessionLoadMoreBtn';
+    moreBtn.className='session-load-more';
+    moreBtn.disabled=Boolean(_sessionListLoadingMore);
+    moreBtn.setAttribute('aria-busy',_sessionListLoadingMore?'true':'false');
+    moreBtn.dataset.nextCursor=_sessionListNextCursor;
+    moreBtn.textContent=_sessionListLoadingMore?t('session_load_more_loading'):t('session_load_more');
+    moreBtn.onclick=(e)=>{
+      e.stopPropagation();
+      if(_sessionListLoadingMore) return;
+      void loadMoreSessions();
+    };
+    list.appendChild(moreBtn);
   }
   if(animateRefresh){
     _playSessionListFlipAnimation(flipBefore);
@@ -4383,7 +4861,7 @@ async function deleteSession(sid){
     S.session=null;S.messages=[];S.entries=[];
     clearSavedWebuiSessionIds();
     // load the most recent remaining session, or show blank if none left
-    const remaining=await api('/api/sessions');
+    const remaining=await api('/api/sessions?limit=1');
     if(remaining.sessions&&remaining.sessions.length){
       await loadSession(remaining.sessions[0].session_id);
     }else{

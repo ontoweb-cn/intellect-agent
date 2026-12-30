@@ -1,0 +1,1188 @@
+{
+  "title": "R-06 hardening real multi-process E2E",
+  "module": "hermes-ref-hardening",
+  "started_at": "2026-12-30T05:11:43.272464+00:00",
+  "status": "passed",
+  "environment": {
+    "temp_root": "/tmp/ia-r06-e2e-a1ymhn0j",
+    "fake_home": "/tmp/ia-r06-e2e-a1ymhn0j/home",
+    "intellect_home": "/tmp/ia-r06-e2e-a1ymhn0j/iaint",
+    "python": "/Users/simon/workspace/intellect-agent/.venv/bin/python",
+    "cli": "/Users/simon/workspace/intellect-agent/.venv/bin/intellect",
+    "env_sanitizer": "allowlist: only benign runtime/locale keys reach children; drops vendor credentials such as AWS_*, GOOGLE_APPLICATION_CREDENTIALS, AZURE_*, GitHub/npm tokens",
+    "pid_safety": "every spawned/discovered PID is registered with a start_time/cmdline fingerprint; _pid_alive/_stop_pid verify identity before signaling or escalating to SIGKILL",
+    "path_stubs": [
+      "launchctl",
+      "systemctl"
+    ],
+    "python_isolation_shim": "PYTHONPATH sitecustomize fakes pwd.getpwuid home to temp",
+    "config_yaml": "gateway:\n  watchdog:\n    enabled: false\nagent:\n  restart_drain_timeout: 5\n"
+  },
+  "real_components": [
+    "real gateway processes: python -m gateway.run (A/C/D) and intellect_cli.main gateway run --replace respawn (B via real launch_detached_profile_gateway_restart watcher)",
+    "real control socket server/client over isolated /tmp Unix socket",
+    "real drain marker file + owner_pid/owner_start_time liveness",
+    "real CLI processes: intellect gateway drain/status/drain-cancel",
+    "real update-side helpers in a separate updater process: begin_update_gateway_drain, launch_detached_profile_gateway_restart, _graceful_restart_via_sigusr1, end_update_gateway_drain",
+    "real SIGUSR1 graceful restart (old gateway exits 75) and real SIGKILL of updater holder processes"
+  ],
+  "substituted_steps": [
+    "intellect update code update (git fetch/pull, pip/uv install) NOT executed; _cmd_update_impl itself not called in E2E (its begin/finally wiring is covered by tests/intellect_cli/test_gateway_drain_cli.py with mocked restart)",
+    "launchctl/systemctl stubbed in PATH (exit 1) so no real service manager is queried or modified",
+    "sitecustomize shim fakes pwd.getpwuid().pw_dir to the temp HOME so macOS launchd path resolution never reads the real user's ~/Library/LaunchAgents or ~/.intellect",
+    "no messaging platform configured; no external network/LLM calls"
+  ],
+  "assertions": [
+    {
+      "name": "s1.gateway_a_ready",
+      "ok": true,
+      "detail": {
+        "pid": 67166,
+        "returncode": null
+      }
+    },
+    {
+      "name": "s1.gateway_a_initially_running",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "op": "status",
+        "pid": 67166,
+        "profile": "default",
+        "draining": false,
+        "drain_requested": false,
+        "owner_pid": null,
+        "owner_start_time": null,
+        "owner_alive": null,
+        "owner_stale": false,
+        "active_background_tasks": 0,
+        "gateway_state": "running",
+        "active_agents": 0,
+        "marker_present": false,
+        "principal": null,
+        "reason": null,
+        "expires_at": null
+      }
+    },
+    {
+      "name": "s1.cli_drain_exit_zero",
+      "ok": true,
+      "detail": {
+        "returncode": 0,
+        "stderr": ""
+      }
+    },
+    {
+      "name": "s1.cli_drain_used_control_socket",
+      "ok": true,
+      "detail": {
+        "action": "drain",
+        "active_background_tasks": 0,
+        "already_draining": false,
+        "drain": {
+          "age_seconds": 0.001,
+          "drain_requested": true,
+          "draining": true,
+          "epoch_stale": false,
+          "expired": false,
+          "expires_at": "2026-12-30T06:11:46.267408+00:00",
+          "marker_error": null,
+          "marker_present": true,
+          "max_age_seconds": 3600.0,
+          "owner_alive": null,
+          "owner_pid": null,
+          "owner_stale": false,
+          "owner_start_time": null,
+          "principal": "cli",
+          "reason": "r06 e2e manual",
+          "requested_at": "2026-12-30T05:11:46.267408+00:00",
+          "requested_at_clamped": false,
+          "stale_owner_marker_cleared": false,
+          "timestamp_source": "requested_at"
+        },
+        "drain_requested": true,
+        "draining": true,
+        "expires_at": "2026-12-30T06:11:46.267408+00:00",
+        "kind": "intellect-gateway",
+        "not_modified": false,
+        "ok": true,
+        "op": "drain-request",
+        "owner_alive": null,
+        "owner_pid": null,
+        "owner_stale": false,
+        "owner_start_time": null,
+        "pid": 67166,
+        "principal": "cli",
+        "profile": "default",
+        "reason": "r06 e2e manual",
+        "requested_at": "2026-12-30T05:11:46.267408+00:00",
+        "socket_available": true,
+        "start_time": 1798607503,
+        "version": "0.7.4",
+        "via": "control-socket"
+      }
+    },
+    {
+      "name": "s1.gateway_a_alive_after_drain",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "s1.marker_matches_cli_drain",
+      "ok": true,
+      "detail": {
+        "action": "drain",
+        "requested_at": "2026-12-30T05:11:46.267408+00:00",
+        "expires_at": "2026-12-30T06:11:46.267408+00:00",
+        "principal": "cli",
+        "reason": "r06 e2e manual",
+        "epoch": "",
+        "max_age_seconds": 3600.0,
+        "version": 1
+      }
+    },
+    {
+      "name": "s1.socket_status_and_runtime_draining",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "op": "status",
+        "pid": 67166,
+        "profile": "default",
+        "draining": true,
+        "drain_requested": true,
+        "owner_pid": null,
+        "owner_start_time": null,
+        "owner_alive": null,
+        "owner_stale": false,
+        "active_background_tasks": 0,
+        "gateway_state": "draining",
+        "active_agents": 0,
+        "marker_present": true,
+        "principal": "cli",
+        "reason": "r06 e2e manual",
+        "expires_at": "2026-12-30T06:11:46.267408+00:00"
+      }
+    },
+    {
+      "name": "s1.cli_status_exit_zero",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "s1.cli_status_contains[External drain:]",
+      "ok": true,
+      "detail": "\u2713 Gateway is running (PID: 67166)\n  (Running manually, not as a system service)\n\nRecent gateway health:\n  \u23f3 Gateway draining for shutdown (0 active agent(s))\n\nTo install as a service:\n  intellect gateway install\n  sudo intellect gateway install --system\n\nExternal drain:\n  \u23f3 External drain active (source: control socket)\n    Principal: cli\n    Reason: r06 e2e manual\n    Requested: 2026-12-30T05:11:46.267408+00:00\n    Expires: 2026-12-30T06:11:46.267408+00:00\n\nActive background tasks: 0\n"
+    },
+    {
+      "name": "s1.cli_status_contains[Principal: cli]",
+      "ok": true,
+      "detail": "\u2713 Gateway is running (PID: 67166)\n  (Running manually, not as a system service)\n\nRecent gateway health:\n  \u23f3 Gateway draining for shutdown (0 active agent(s))\n\nTo install as a service:\n  intellect gateway install\n  sudo intellect gateway install --system\n\nExternal drain:\n  \u23f3 External drain active (source: control socket)\n    Principal: cli\n    Reason: r06 e2e manual\n    Requested: 2026-12-30T05:11:46.267408+00:00\n    Expires: 2026-12-30T06:11:46.267408+00:00\n\nActive background tasks: 0\n"
+    },
+    {
+      "name": "s1.cli_status_contains[Reason: r06 e2e manual]",
+      "ok": true,
+      "detail": "\u2713 Gateway is running (PID: 67166)\n  (Running manually, not as a system service)\n\nRecent gateway health:\n  \u23f3 Gateway draining for shutdown (0 active agent(s))\n\nTo install as a service:\n  intellect gateway install\n  sudo intellect gateway install --system\n\nExternal drain:\n  \u23f3 External drain active (source: control socket)\n    Principal: cli\n    Reason: r06 e2e manual\n    Requested: 2026-12-30T05:11:46.267408+00:00\n    Expires: 2026-12-30T06:11:46.267408+00:00\n\nActive background tasks: 0\n"
+    },
+    {
+      "name": "s1.cli_status_contains[Active background tasks: 0]",
+      "ok": true,
+      "detail": "\u2713 Gateway is running (PID: 67166)\n  (Running manually, not as a system service)\n\nRecent gateway health:\n  \u23f3 Gateway draining for shutdown (0 active agent(s))\n\nTo install as a service:\n  intellect gateway install\n  sudo intellect gateway install --system\n\nExternal drain:\n  \u23f3 External drain active (source: control socket)\n    Principal: cli\n    Reason: r06 e2e manual\n    Requested: 2026-12-30T05:11:46.267408+00:00\n    Expires: 2026-12-30T06:11:46.267408+00:00\n\nActive background tasks: 0\n"
+    },
+    {
+      "name": "s1.cli_status_contains[67166]",
+      "ok": true,
+      "detail": "\u2713 Gateway is running (PID: 67166)\n  (Running manually, not as a system service)\n\nRecent gateway health:\n  \u23f3 Gateway draining for shutdown (0 active agent(s))\n\nTo install as a service:\n  intellect gateway install\n  sudo intellect gateway install --system\n\nExternal drain:\n  \u23f3 External drain active (source: control socket)\n    Principal: cli\n    Reason: r06 e2e manual\n    Requested: 2026-12-30T05:11:46.267408+00:00\n    Expires: 2026-12-30T06:11:46.267408+00:00\n\nActive background tasks: 0\n"
+    },
+    {
+      "name": "s1.cli_cancel_exit_zero",
+      "ok": true,
+      "detail": {
+        "returncode": 0,
+        "stderr": ""
+      }
+    },
+    {
+      "name": "s1.cli_cancel_used_control_socket",
+      "ok": true,
+      "detail": {
+        "action": "cancel",
+        "active_background_tasks": 0,
+        "drain": {
+          "age_seconds": null,
+          "drain_requested": false,
+          "draining": false,
+          "epoch_stale": false,
+          "expired": false,
+          "expires_at": null,
+          "marker_error": null,
+          "marker_present": false,
+          "max_age_seconds": 3600.0,
+          "owner_alive": null,
+          "owner_pid": null,
+          "owner_stale": false,
+          "owner_start_time": null,
+          "principal": null,
+          "reason": null,
+          "requested_at": null,
+          "requested_at_clamped": false,
+          "stale_owner_marker_cleared": false,
+          "timestamp_source": "none"
+        },
+        "drain_requested": false,
+        "draining": false,
+        "kind": "intellect-gateway",
+        "marker_removed": true,
+        "ok": true,
+        "op": "drain-cancel",
+        "pid": 67166,
+        "profile": "default",
+        "removed": true,
+        "socket_available": true,
+        "start_time": 1798607503,
+        "superseded": false,
+        "version": "0.7.4",
+        "via": "control-socket",
+        "was_draining": true
+      }
+    },
+    {
+      "name": "s1.marker_removed_after_cancel",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "s1.gateway_resumed_running_after_cancel",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "op": "status",
+        "pid": 67166,
+        "profile": "default",
+        "draining": false,
+        "drain_requested": false,
+        "owner_pid": null,
+        "owner_start_time": null,
+        "owner_alive": null,
+        "owner_stale": false,
+        "active_background_tasks": 0,
+        "gateway_state": "running",
+        "active_agents": 0,
+        "marker_present": false,
+        "principal": null,
+        "reason": null,
+        "expires_at": null
+      }
+    },
+    {
+      "name": "s2.a_still_running_before_restart",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "s2.driver_exit_zero",
+      "ok": true,
+      "detail": {
+        "returncode": 0,
+        "stderr": ""
+      }
+    },
+    {
+      "name": "s2.driver_all_checks_passed",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "s2.old_gateway_exited_75",
+      "ok": true,
+      "detail": {
+        "returncode": 75
+      }
+    },
+    {
+      "name": "s2.new_gateway_pid_differs",
+      "ok": true,
+      "detail": 67269
+    },
+    {
+      "name": "s2.gateway_b_running_and_resumed",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "op": "status",
+        "pid": 67269,
+        "profile": "default",
+        "draining": false,
+        "drain_requested": false,
+        "owner_pid": null,
+        "owner_start_time": null,
+        "owner_alive": null,
+        "owner_stale": false,
+        "active_background_tasks": 0,
+        "gateway_state": "running",
+        "active_agents": 0,
+        "marker_present": false,
+        "principal": null,
+        "reason": null,
+        "expires_at": null
+      }
+    },
+    {
+      "name": "s2.gateway_b_cleanup_gone",
+      "ok": true,
+      "detail": {
+        "pid": 67269,
+        "signal_sent": true,
+        "signal": "SIGTERM",
+        "forced_sigkill": false,
+        "gone": true,
+        "identity_verified": true
+      }
+    },
+    {
+      "name": "s3a.gateway_c_ready",
+      "ok": true,
+      "detail": {
+        "pid": 67312,
+        "returncode": null
+      }
+    },
+    {
+      "name": "s3a.holder_ready",
+      "ok": true,
+      "detail": {
+        "poll": null
+      }
+    },
+    {
+      "name": "s3a.holder_owns_marker",
+      "ok": true,
+      "detail": {
+        "action": "drain",
+        "requested_at": "2026-12-30T05:11:54.938379+00:00",
+        "expires_at": "2026-12-30T06:11:54.938379+00:00",
+        "principal": "updater",
+        "reason": "intellect update gateway restart",
+        "epoch": "",
+        "max_age_seconds": 3600.0,
+        "version": 1,
+        "owner_pid": 67322,
+        "owner_start_time": 1798607514
+      }
+    },
+    {
+      "name": "s3a.gateway_c_drained_by_holder",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "op": "status",
+        "pid": 67312,
+        "draining": true,
+        "drain_requested": true,
+        "owner_pid": 67322,
+        "owner_start_time": 1798607514,
+        "owner_alive": true,
+        "owner_stale": false,
+        "active_background_tasks": 0,
+        "gateway_state": "draining",
+        "active_agents": 0,
+        "marker_present": true,
+        "principal": "updater",
+        "reason": "intellect update gateway restart",
+        "expires_at": "2026-12-30T06:11:54.938379+00:00"
+      }
+    },
+    {
+      "name": "s3a.marker_present_before_kill",
+      "ok": true,
+      "detail": "/tmp/ia-r06-e2e-a1ymhn0j/iaint/.drain_request.json"
+    },
+    {
+      "name": "s3a.holder_sigkilled",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "s3a.marker_survives_sigkill_until_reader",
+      "ok": true,
+      "detail": "marker should still exist immediately after SIGKILL"
+    },
+    {
+      "name": "s3a.dead_owner_detected_without_cleanup",
+      "ok": true,
+      "detail": {
+        "draining": false,
+        "drain_requested": false,
+        "marker_present": true,
+        "requested_at": "2026-12-30T05:11:54.938379+00:00",
+        "expires_at": "2026-12-30T06:11:54.938379+00:00",
+        "principal": "updater",
+        "reason": "intellect update gateway restart",
+        "expired": false,
+        "epoch_stale": false,
+        "owner_pid": 67322,
+        "owner_start_time": 1798607514,
+        "owner_alive": false,
+        "owner_stale": true,
+        "stale_owner_marker_cleared": false,
+        "age_seconds": 0.041,
+        "max_age_seconds": 3600.0,
+        "timestamp_source": "requested_at",
+        "requested_at_clamped": false,
+        "marker_error": null
+      }
+    },
+    {
+      "name": "s3a.running_gateway_auto_released_dead_owner",
+      "ok": true,
+      "detail": {
+        "recovery_seconds": 0.409,
+        "status": {
+          "ok": true,
+          "op": "status",
+          "pid": 67312,
+          "profile": "default",
+          "draining": false,
+          "drain_requested": false,
+          "owner_pid": null,
+          "owner_start_time": null,
+          "owner_alive": null,
+          "owner_stale": false,
+          "active_background_tasks": 0,
+          "gateway_state": "running",
+          "active_agents": 0,
+          "marker_present": false,
+          "principal": null,
+          "reason": null,
+          "expires_at": null
+        }
+      }
+    },
+    {
+      "name": "s3a.gateway_c_still_alive_and_marker_cleaned",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "s3a.gateway_c_stopped",
+      "ok": true,
+      "detail": {
+        "exit_code": 1,
+        "forced": false,
+        "already_exited": false
+      }
+    },
+    {
+      "name": "s3b.no_marker_before_setup",
+      "ok": true,
+      "detail": "/tmp/ia-r06-e2e-a1ymhn0j/iaint/.drain_request.json"
+    },
+    {
+      "name": "s3b.owner_writer_ready",
+      "ok": true,
+      "detail": {
+        "poll": null
+      }
+    },
+    {
+      "name": "s3b.marker_written_with_owner",
+      "ok": true,
+      "detail": {
+        "action": "drain",
+        "requested_at": "2026-12-30T05:11:55.936080+00:00",
+        "expires_at": "2026-12-30T06:11:55.936080+00:00",
+        "principal": "updater",
+        "reason": "intellect update gateway restart",
+        "epoch": "",
+        "max_age_seconds": 3600.0,
+        "version": 1,
+        "owner_pid": 67345,
+        "owner_start_time": 1798607515
+      }
+    },
+    {
+      "name": "s3b.owner_writer_sigkilled",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "s3b.marker_left_behind_by_sigkill",
+      "ok": true,
+      "detail": "/tmp/ia-r06-e2e-a1ymhn0j/iaint/.drain_request.json"
+    },
+    {
+      "name": "s3b.dead_owner_marker_inactive",
+      "ok": true,
+      "detail": {
+        "draining": false,
+        "drain_requested": false,
+        "marker_present": true,
+        "requested_at": "2026-12-30T05:11:55.936080+00:00",
+        "expires_at": "2026-12-30T06:11:55.936080+00:00",
+        "principal": "updater",
+        "reason": "intellect update gateway restart",
+        "expired": false,
+        "epoch_stale": false,
+        "owner_pid": 67345,
+        "owner_start_time": 1798607515,
+        "owner_alive": false,
+        "owner_stale": true,
+        "stale_owner_marker_cleared": false,
+        "age_seconds": 0.208,
+        "max_age_seconds": 3600.0,
+        "timestamp_source": "requested_at",
+        "requested_at_clamped": false,
+        "marker_error": null
+      }
+    },
+    {
+      "name": "s3b.new_gateway_d_ready",
+      "ok": true,
+      "detail": {
+        "pid": 67348,
+        "returncode": null
+      }
+    },
+    {
+      "name": "s3b.new_gateway_not_stuck_drained",
+      "ok": true,
+      "detail": {
+        "ok": true,
+        "op": "status",
+        "pid": 67348,
+        "profile": "default",
+        "draining": false,
+        "drain_requested": false,
+        "owner_pid": null,
+        "owner_start_time": null,
+        "owner_alive": null,
+        "owner_stale": false,
+        "active_background_tasks": 0,
+        "gateway_state": "running",
+        "active_agents": 0,
+        "marker_present": false,
+        "principal": null,
+        "reason": null,
+        "expires_at": null
+      }
+    },
+    {
+      "name": "s3b.cli_drain_on_new_gateway",
+      "ok": true,
+      "detail": "    \"owner_start_time\": null,\n    \"principal\": \"cli\",\n    \"reason\": \"post-startup\",\n    \"requested_at\": \"2026-12-30T05:11:58.254540+00:00\",\n    \"requested_at_clamped\": false,\n    \"stale_owner_marker_cleared\": false,\n    \"timestamp_source\": \"requested_at\"\n  },\n  \"drain_requested\": true,\n  \"draining\": true,\n  \"expires_at\": \"2026-12-30T06:11:58.254540+00:00\",\n  \"kind\": \"intellect-gateway\",\n  \"not_modified\": false,\n  \"ok\": true,\n  \"op\": \"drain-request\",\n  \"owner_alive\": null,\n  \"owner_pid\": null,\n  \"owner_stale\": false,\n  \"owner_start_time\": null,\n  \"pid\": 67348,\n  \"principal\": \"cli\",\n  \"profile\": \"default\",\n  \"reason\": \"post-startup\",\n  \"requested_at\": \"2026-12-30T05:11:58.254540+00:00\",\n  \"socket_available\": true,\n  \"start_time\": 1798607516,\n  \"version\": \"0.7.4\",\n  \"via\": \"control-socket\"\n}\n"
+    },
+    {
+      "name": "s3b.cli_cancel_on_new_gateway",
+      "ok": true,
+      "detail": "\n    \"epoch_stale\": false,\n    \"expired\": false,\n    \"expires_at\": null,\n    \"marker_error\": null,\n    \"marker_present\": false,\n    \"max_age_seconds\": 3600.0,\n    \"owner_alive\": null,\n    \"owner_pid\": null,\n    \"owner_stale\": false,\n    \"owner_start_time\": null,\n    \"principal\": null,\n    \"reason\": null,\n    \"requested_at\": null,\n    \"requested_at_clamped\": false,\n    \"stale_owner_marker_cleared\": false,\n    \"timestamp_source\": \"none\"\n  },\n  \"drain_requested\": false,\n  \"draining\": false,\n  \"kind\": \"intellect-gateway\",\n  \"marker_removed\": true,\n  \"ok\": true,\n  \"op\": \"drain-cancel\",\n  \"pid\": 67348,\n  \"profile\": \"default\",\n  \"removed\": true,\n  \"socket_available\": true,\n  \"start_time\": 1798607516,\n  \"superseded\": false,\n  \"version\": \"0.7.4\",\n  \"via\": \"control-socket\",\n  \"was_draining\": true\n}\n"
+    },
+    {
+      "name": "s3b.marker_cleaned_after_cancel",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "s3b.gateway_d_stopped",
+      "ok": true,
+      "detail": {
+        "exit_code": 1,
+        "forced": false,
+        "already_exited": false
+      }
+    }
+  ],
+  "scenarios": {
+    "s1_cli_drain_roundtrip": {
+      "gateway_a_pid": 67166,
+      "initial_identify": {
+        "pid": 67166,
+        "kind": "intellect-gateway",
+        "start_time": 1798607503,
+        "ok": true,
+        "op": "identify",
+        "version": "0.7.4",
+        "profile": "default"
+      },
+      "initial_status": {
+        "ok": true,
+        "op": "status",
+        "pid": 67166,
+        "profile": "default",
+        "draining": false,
+        "drain_requested": false,
+        "owner_pid": null,
+        "owner_start_time": null,
+        "owner_alive": null,
+        "owner_stale": false,
+        "active_background_tasks": 0,
+        "gateway_state": "running",
+        "active_agents": 0,
+        "marker_present": false,
+        "principal": null,
+        "reason": null,
+        "expires_at": null
+      },
+      "cli_drain_json": {
+        "action": "drain",
+        "active_background_tasks": 0,
+        "already_draining": false,
+        "drain": {
+          "age_seconds": 0.001,
+          "drain_requested": true,
+          "draining": true,
+          "epoch_stale": false,
+          "expired": false,
+          "expires_at": "2026-12-30T06:11:46.267408+00:00",
+          "marker_error": null,
+          "marker_present": true,
+          "max_age_seconds": 3600.0,
+          "owner_alive": null,
+          "owner_pid": null,
+          "owner_stale": false,
+          "owner_start_time": null,
+          "principal": "cli",
+          "reason": "r06 e2e manual",
+          "requested_at": "2026-12-30T05:11:46.267408+00:00",
+          "requested_at_clamped": false,
+          "stale_owner_marker_cleared": false,
+          "timestamp_source": "requested_at"
+        },
+        "drain_requested": true,
+        "draining": true,
+        "expires_at": "2026-12-30T06:11:46.267408+00:00",
+        "kind": "intellect-gateway",
+        "not_modified": false,
+        "ok": true,
+        "op": "drain-request",
+        "owner_alive": null,
+        "owner_pid": null,
+        "owner_stale": false,
+        "owner_start_time": null,
+        "pid": 67166,
+        "principal": "cli",
+        "profile": "default",
+        "reason": "r06 e2e manual",
+        "requested_at": "2026-12-30T05:11:46.267408+00:00",
+        "socket_available": true,
+        "start_time": 1798607503,
+        "version": "0.7.4",
+        "via": "control-socket"
+      },
+      "marker_after_drain": {
+        "action": "drain",
+        "requested_at": "2026-12-30T05:11:46.267408+00:00",
+        "expires_at": "2026-12-30T06:11:46.267408+00:00",
+        "principal": "cli",
+        "reason": "r06 e2e manual",
+        "epoch": "",
+        "max_age_seconds": 3600.0,
+        "version": 1
+      },
+      "status_after_drain": {
+        "ok": true,
+        "op": "status",
+        "pid": 67166,
+        "profile": "default",
+        "draining": true,
+        "drain_requested": true,
+        "owner_pid": null,
+        "owner_start_time": null,
+        "owner_alive": null,
+        "owner_stale": false,
+        "active_background_tasks": 0,
+        "gateway_state": "draining",
+        "active_agents": 0,
+        "marker_present": true,
+        "principal": "cli",
+        "reason": "r06 e2e manual",
+        "expires_at": "2026-12-30T06:11:46.267408+00:00"
+      },
+      "cli_status_stdout": "\u2713 Gateway is running (PID: 67166)\n  (Running manually, not as a system service)\n\nRecent gateway health:\n  \u23f3 Gateway draining for shutdown (0 active agent(s))\n\nTo install as a service:\n  intellect gateway install\n  sudo intellect gateway install --system\n\nExternal drain:\n  \u23f3 External drain active (source: control socket)\n    Principal: cli\n    Reason: r06 e2e manual\n    Requested: 2026-12-30T05:11:46.267408+00:00\n    Expires: 2026-12-30T06:11:46.267408+00:00\n\nActive background tasks: 0\n",
+      "cli_cancel_json": {
+        "action": "cancel",
+        "active_background_tasks": 0,
+        "drain": {
+          "age_seconds": null,
+          "drain_requested": false,
+          "draining": false,
+          "epoch_stale": false,
+          "expired": false,
+          "expires_at": null,
+          "marker_error": null,
+          "marker_present": false,
+          "max_age_seconds": 3600.0,
+          "owner_alive": null,
+          "owner_pid": null,
+          "owner_stale": false,
+          "owner_start_time": null,
+          "principal": null,
+          "reason": null,
+          "requested_at": null,
+          "requested_at_clamped": false,
+          "stale_owner_marker_cleared": false,
+          "timestamp_source": "none"
+        },
+        "drain_requested": false,
+        "draining": false,
+        "kind": "intellect-gateway",
+        "marker_removed": true,
+        "ok": true,
+        "op": "drain-cancel",
+        "pid": 67166,
+        "profile": "default",
+        "removed": true,
+        "socket_available": true,
+        "start_time": 1798607503,
+        "superseded": false,
+        "version": "0.7.4",
+        "via": "control-socket",
+        "was_draining": true
+      },
+      "status_after_cancel": {
+        "ok": true,
+        "op": "status",
+        "pid": 67166,
+        "profile": "default",
+        "draining": false,
+        "drain_requested": false,
+        "owner_pid": null,
+        "owner_start_time": null,
+        "owner_alive": null,
+        "owner_stale": false,
+        "active_background_tasks": 0,
+        "gateway_state": "running",
+        "active_agents": 0,
+        "marker_present": false,
+        "principal": null,
+        "reason": null,
+        "expires_at": null
+      }
+    },
+    "s2_update_restart_sigusr1": {
+      "driver_returncode": 0,
+      "driver_result": {
+        "mode": "restart",
+        "driver_pid": 67244,
+        "expected_old_pid": 67166,
+        "home": "/tmp/ia-r06-e2e-a1ymhn0j/iaint",
+        "checks": {
+          "expected_pid_matches_isolated_gateway": true,
+          "begin_returned_token": true,
+          "token_owned_default": true,
+          "owner_pid_matches_driver": true,
+          "marker_has_owner": true,
+          "pre_restart_draining": true,
+          "detached_restart_launched": true,
+          "graceful_sigusr1_ok": true,
+          "new_gateway_ready": true,
+          "replacement_starts_drained": true,
+          "marker_survives_restart_until_release": true,
+          "replacement_resumes_running": true,
+          "marker_removed_after_release": true
+        },
+        "owner_identity": {
+          "owner_pid": 67244,
+          "owner_start_time": 1798607509
+        },
+        "token": {
+          "principal": "updater",
+          "owner_pid": 67244,
+          "owner_start_time": 1798607509,
+          "owned": [
+            {
+              "profile": "default",
+              "home": "/tmp/ia-r06-e2e-a1ymhn0j/iaint",
+              "via": "control-socket",
+              "already_draining": false,
+              "requested_at": "2026-12-30T05:11:49.404008+00:00",
+              "principal": "updater",
+              "reason": "intellect update gateway restart",
+              "owner_pid": 67244,
+              "owner_start_time": 1798607509,
+              "owner_alive": true
+            }
+          ],
+          "already_draining": []
+        },
+        "marker_before_restart": {
+          "action": "drain",
+          "requested_at": "2026-12-30T05:11:49.404008+00:00",
+          "expires_at": "2026-12-30T06:11:49.404008+00:00",
+          "principal": "updater",
+          "reason": "intellect update gateway restart",
+          "epoch": "",
+          "max_age_seconds": 3600.0,
+          "version": 1,
+          "owner_pid": 67244,
+          "owner_start_time": 1798607509
+        },
+        "pre_restart_status": {
+          "ok": true,
+          "op": "status",
+          "pid": 67166,
+          "draining": true,
+          "drain_requested": true,
+          "owner_pid": 67244,
+          "owner_start_time": 1798607509,
+          "owner_alive": true,
+          "owner_stale": false,
+          "active_background_tasks": 0,
+          "gateway_state": "draining",
+          "active_agents": 0,
+          "marker_present": true,
+          "principal": "updater",
+          "reason": "intellect update gateway restart",
+          "expires_at": "2026-12-30T06:11:49.404008+00:00"
+        },
+        "detached_restart_launched": true,
+        "graceful_sigusr1_ok": true,
+        "new_gateway_identify": {
+          "pid": 67269,
+          "kind": "intellect-gateway",
+          "start_time": 1798607510,
+          "ok": true,
+          "op": "identify",
+          "version": "0.7.4",
+          "profile": "default"
+        },
+        "new_gateway_pid": 67269,
+        "new_gateway_during_drain": {
+          "ok": true,
+          "op": "status",
+          "pid": 67269,
+          "draining": true,
+          "drain_requested": true,
+          "owner_pid": 67244,
+          "owner_start_time": 1798607509,
+          "owner_alive": true,
+          "owner_stale": false,
+          "active_background_tasks": 0,
+          "gateway_state": "draining",
+          "active_agents": 0,
+          "marker_present": true,
+          "principal": "updater",
+          "reason": "intellect update gateway restart",
+          "expires_at": "2026-12-30T06:11:49.404008+00:00"
+        },
+        "new_gateway_after_release": {
+          "ok": true,
+          "op": "status",
+          "pid": 67269,
+          "draining": false,
+          "drain_requested": false,
+          "owner_pid": null,
+          "owner_start_time": null,
+          "owner_alive": null,
+          "owner_stale": false,
+          "active_background_tasks": 0,
+          "gateway_state": "running",
+          "active_agents": 0,
+          "marker_present": false,
+          "principal": null,
+          "reason": null,
+          "expires_at": null
+        },
+        "ok": true
+      },
+      "gateway_a_exit_code": 75,
+      "gateway_a_reaper_error": null,
+      "gateway_b_identify": {
+        "pid": 67269,
+        "kind": "intellect-gateway",
+        "start_time": 1798607510,
+        "ok": true,
+        "op": "identify",
+        "version": "0.7.4",
+        "profile": "default"
+      },
+      "gateway_b_final_status": {
+        "ok": true,
+        "op": "status",
+        "pid": 67269,
+        "profile": "default",
+        "draining": false,
+        "drain_requested": false,
+        "owner_pid": null,
+        "owner_start_time": null,
+        "owner_alive": null,
+        "owner_stale": false,
+        "active_background_tasks": 0,
+        "gateway_state": "running",
+        "active_agents": 0,
+        "marker_present": false,
+        "principal": null,
+        "reason": null,
+        "expires_at": null
+      },
+      "gateway_b_cleanup": {
+        "pid": 67269,
+        "signal_sent": true,
+        "signal": "SIGTERM",
+        "forced_sigkill": false,
+        "gone": true,
+        "identity_verified": true
+      }
+    },
+    "s3a_updater_sigkill_running_gateway": {
+      "gateway_c_pid": 67312,
+      "holder_pid": 67322,
+      "holder_ready": {
+        "mode": "hold",
+        "driver_pid": 67322,
+        "owner_identity": {
+          "owner_pid": 67322,
+          "owner_start_time": 1798607514
+        },
+        "token": {
+          "principal": "updater",
+          "owner_pid": 67322,
+          "owner_start_time": 1798607514,
+          "owned": [
+            {
+              "profile": "default",
+              "home": "/tmp/ia-r06-e2e-a1ymhn0j/iaint",
+              "via": "control-socket",
+              "already_draining": false,
+              "requested_at": "2026-12-30T05:11:54.938379+00:00",
+              "principal": "updater",
+              "reason": "intellect update gateway restart",
+              "owner_pid": 67322,
+              "owner_start_time": 1798607514,
+              "owner_alive": true
+            }
+          ],
+          "already_draining": []
+        },
+        "marker": {
+          "action": "drain",
+          "requested_at": "2026-12-30T05:11:54.938379+00:00",
+          "expires_at": "2026-12-30T06:11:54.938379+00:00",
+          "principal": "updater",
+          "reason": "intellect update gateway restart",
+          "epoch": "",
+          "max_age_seconds": 3600.0,
+          "version": 1,
+          "owner_pid": 67322,
+          "owner_start_time": 1798607514
+        },
+        "status": {
+          "ok": true,
+          "op": "status",
+          "pid": 67312,
+          "draining": true,
+          "drain_requested": true,
+          "owner_pid": 67322,
+          "owner_start_time": 1798607514,
+          "owner_alive": true,
+          "owner_stale": false,
+          "active_background_tasks": 0,
+          "gateway_state": "draining",
+          "active_agents": 0,
+          "marker_present": true,
+          "principal": "updater",
+          "reason": "intellect update gateway restart",
+          "expires_at": "2026-12-30T06:11:54.938379+00:00"
+        },
+        "ready_at": 1798607514.945157
+      },
+      "marker_before_kill": {
+        "action": "drain",
+        "requested_at": "2026-12-30T05:11:54.938379+00:00",
+        "expires_at": "2026-12-30T06:11:54.938379+00:00",
+        "principal": "updater",
+        "reason": "intellect update gateway restart",
+        "epoch": "",
+        "max_age_seconds": 3600.0,
+        "version": 1,
+        "owner_pid": 67322,
+        "owner_start_time": 1798607514
+      },
+      "holder_killed": true,
+      "stale_state_before_gateway_cleanup": {
+        "draining": false,
+        "drain_requested": false,
+        "marker_present": true,
+        "requested_at": "2026-12-30T05:11:54.938379+00:00",
+        "expires_at": "2026-12-30T06:11:54.938379+00:00",
+        "principal": "updater",
+        "reason": "intellect update gateway restart",
+        "expired": false,
+        "epoch_stale": false,
+        "owner_pid": 67322,
+        "owner_start_time": 1798607514,
+        "owner_alive": false,
+        "owner_stale": true,
+        "stale_owner_marker_cleared": false,
+        "age_seconds": 0.041,
+        "max_age_seconds": 3600.0,
+        "timestamp_source": "requested_at",
+        "requested_at_clamped": false,
+        "marker_error": null
+      },
+      "recovery_seconds": 0.409,
+      "status_after_owner_death": {
+        "ok": true,
+        "op": "status",
+        "pid": 67312,
+        "profile": "default",
+        "draining": false,
+        "drain_requested": false,
+        "owner_pid": null,
+        "owner_start_time": null,
+        "owner_alive": null,
+        "owner_stale": false,
+        "active_background_tasks": 0,
+        "gateway_state": "running",
+        "active_agents": 0,
+        "marker_present": false,
+        "principal": null,
+        "reason": null,
+        "expires_at": null
+      },
+      "gateway_c_cleanup": {
+        "exit_code": 1,
+        "forced": false,
+        "already_exited": false
+      }
+    },
+    "s3b_sigkill_before_new_gateway_start": {
+      "writer_pid": 67345,
+      "writer_ready": {
+        "mode": "write-owner-marker",
+        "driver_pid": 67345,
+        "owner_identity": {
+          "owner_pid": 67345,
+          "owner_start_time": 1798607515
+        },
+        "response": {
+          "ok": true,
+          "action": "drain",
+          "requested_at": "2026-12-30T05:11:55.936080+00:00",
+          "expires_at": "2026-12-30T06:11:55.936080+00:00",
+          "principal": "updater",
+          "reason": "intellect update gateway restart",
+          "draining": true,
+          "drain_requested": true,
+          "already_draining": false,
+          "not_modified": false,
+          "owner_pid": 67345,
+          "owner_start_time": 1798607515,
+          "owner_alive": true,
+          "owner_stale": false,
+          "drain": {
+            "draining": true,
+            "drain_requested": true,
+            "marker_present": true,
+            "requested_at": "2026-12-30T05:11:55.936080+00:00",
+            "expires_at": "2026-12-30T06:11:55.936080+00:00",
+            "principal": "updater",
+            "reason": "intellect update gateway restart",
+            "expired": false,
+            "epoch_stale": false,
+            "owner_pid": 67345,
+            "owner_start_time": 1798607515,
+            "owner_alive": true,
+            "owner_stale": false,
+            "stale_owner_marker_cleared": false,
+            "age_seconds": 0.001,
+            "max_age_seconds": 3600.0,
+            "timestamp_source": "requested_at",
+            "requested_at_clamped": false,
+            "marker_error": null
+          },
+          "via": "marker-fallback",
+          "socket_available": false
+        },
+        "marker": {
+          "action": "drain",
+          "requested_at": "2026-12-30T05:11:55.936080+00:00",
+          "expires_at": "2026-12-30T06:11:55.936080+00:00",
+          "principal": "updater",
+          "reason": "intellect update gateway restart",
+          "epoch": "",
+          "max_age_seconds": 3600.0,
+          "version": 1,
+          "owner_pid": 67345,
+          "owner_start_time": 1798607515
+        },
+        "drain_status": {
+          "draining": true,
+          "drain_requested": true,
+          "marker_present": true,
+          "requested_at": "2026-12-30T05:11:55.936080+00:00",
+          "expires_at": "2026-12-30T06:11:55.936080+00:00",
+          "principal": "updater",
+          "reason": "intellect update gateway restart",
+          "expired": false,
+          "epoch_stale": false,
+          "owner_pid": 67345,
+          "owner_start_time": 1798607515,
+          "owner_alive": true,
+          "owner_stale": false,
+          "stale_owner_marker_cleared": false,
+          "age_seconds": 0.001,
+          "max_age_seconds": 3600.0,
+          "timestamp_source": "requested_at",
+          "requested_at_clamped": false,
+          "marker_error": null
+        },
+        "ready_at": 1798607515.937494
+      },
+      "dead_state_before_new_gateway": {
+        "draining": false,
+        "drain_requested": false,
+        "marker_present": true,
+        "requested_at": "2026-12-30T05:11:55.936080+00:00",
+        "expires_at": "2026-12-30T06:11:55.936080+00:00",
+        "principal": "updater",
+        "reason": "intellect update gateway restart",
+        "expired": false,
+        "epoch_stale": false,
+        "owner_pid": 67345,
+        "owner_start_time": 1798607515,
+        "owner_alive": false,
+        "owner_stale": true,
+        "stale_owner_marker_cleared": false,
+        "age_seconds": 0.208,
+        "max_age_seconds": 3600.0,
+        "timestamp_source": "requested_at",
+        "requested_at_clamped": false,
+        "marker_error": null
+      },
+      "gateway_d_pid": 67348,
+      "gateway_d_status": {
+        "ok": true,
+        "op": "status",
+        "pid": 67348,
+        "profile": "default",
+        "draining": false,
+        "drain_requested": false,
+        "owner_pid": null,
+        "owner_start_time": null,
+        "owner_alive": null,
+        "owner_stale": false,
+        "active_background_tasks": 0,
+        "gateway_state": "running",
+        "active_agents": 0,
+        "marker_present": false,
+        "principal": null,
+        "reason": null,
+        "expires_at": null
+      },
+      "gateway_d_cleanup": {
+        "exit_code": 1,
+        "forced": false,
+        "already_exited": false
+      }
+    }
+  },
+  "home_logs_copied": [
+    "r06-home-gateway.log",
+    "r06-home-gateway-exit-diag.log",
+    "r06-home-errors.log",
+    "r06-home-gateway-shutdown-diag.log",
+    "r06-home-agent.log"
+  ],
+  "temp_root_removed": true,
+  "finished_at": "2026-12-30T05:11:59.144477+00:00"
+}

@@ -27,6 +27,11 @@ from intellect_cli.colors import Colors, color
 from intellect_cli.mcp_security import validate_mcp_server_entry
 from intellect_constants import display_intellect_home
 from tools.mcp_tool import _ENV_VAR_PATTERN
+from tools.mcp_oauth import (
+    normalize_server_url,
+    redact_server_url,
+    url_has_embedded_credentials,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -248,20 +253,151 @@ def _probe_single_server(
     return tools_found
 
 
-def _oauth_tokens_present(name: str) -> bool:
-    """Return True if an OAuth token file exists on disk for ``name``.
+def _oauth_tokens_present(name: str, url: Optional[str] = None) -> bool:
+    """Return True if an OAuth token usable for ``name`` exists on disk.
 
     Used after ``intellect mcp login`` to distinguish a genuine authentication
     from a probe that succeeded only because the server allowed
     initialize/tools-list without auth (so no token was ever acquired).
+
+    When ``url`` is given the check is binding-aware: tokens stored for a
+    different server URL — or legacy files with no URL binding — do not count
+    (the file is preserved, but it cannot authenticate the currently
+    configured endpoint). Any unexpected error is treated fail-closed (False):
+    it must never make a missing/unreadable token look like real auth.
     """
     try:
         from tools.mcp_oauth import intellectTokenStorage
-        return intellectTokenStorage(name).has_cached_tokens()
+        return intellectTokenStorage(name, server_url=url).has_cached_tokens()
     except Exception as exc:  # pragma: no cover — defensive
-        logger.debug("Could not check OAuth tokens for '%s': %s", name, exc)
-        # Be permissive on unexpected errors: don't block a real success.
-        return True
+        logger.warning(
+            "Could not check OAuth tokens for '%s' (treating as absent): %s",
+            name,
+            _redact_urls_in_text(exc),
+        )
+        return False
+
+
+def _redact_urls_in_text(text: object) -> str:
+    """Best-effort redaction of ``http(s)://`` URLs inside free-form text.
+
+    Error messages from the MCP transport may echo the configured URL
+    (possibly with query parameters). Logs and CLI errors must not print
+    userinfo or sensitive query values.
+    """
+    raw = str(text)
+
+    def _replace(match: re.Match[str]) -> str:
+        candidate = match.group(0)
+        trailer = ""
+        while candidate and candidate[-1] in ".,;:!?)]}'\"":
+            trailer = candidate[-1] + trailer
+            candidate = candidate[:-1]
+        return redact_server_url(candidate) + trailer
+
+    return re.sub(r"https?://[^\s\"'<>]+", _replace, raw)
+
+
+def _drop_oauth_auth_without_token(
+    name: str,
+    url: Optional[str],
+    server_config: Dict[str, Any],
+) -> bool:
+    """Remove ``auth: oauth`` unless a token for ``url`` is actually stored.
+
+    A probe can succeed without acquiring a token: some MCP servers allow
+    initialize/tools-list anonymously, so the OAuth flow never completes and
+    no token is written. Persisting ``auth: oauth`` in that state makes every
+    later connection attempt hang or fail waiting for credentials that will
+    never arrive. Only save the flag once a token for the configured URL is
+    on disk.
+
+    Returns True when ``auth: oauth`` was removed.
+    """
+    auth_norm = str(server_config.get("auth") or "").strip().lower()
+    if auth_norm != "oauth":
+        return False
+    if _oauth_tokens_present(name, url):
+        return False
+    server_config.pop("auth", None)
+    return True
+
+
+def _ensure_oauth_auth_marker(
+    name: str, expected_url: Optional[str]
+) -> bool:
+    """Persist ``auth: oauth`` for ``name`` after a login succeeds.
+
+    ``mcp add --auth oauth`` and catalog installs strip ``auth: oauth`` when
+    no URL-bound token was obtained and tell the user to run
+    ``intellect mcp login``. This closes that loop: once login actually
+    acquires a matching token, write the marker back into config.yaml
+    (leaving everything else — url, tools, enabled, headers — untouched).
+
+    The login probe can wait up to several minutes for browser authorization,
+    during which config.yaml may be edited concurrently. Before writing, the
+    current entry is re-validated against the probe URL *and* the original
+    OAuth eligibility constraints: the URL must be unchanged, no ``headers``
+    may have appeared, and ``auth`` must still be unset/oauth (or already
+    oauth, in which case nothing is written). Otherwise the marker is refused
+    and a warning is logged (URLs redacted).
+
+    Returns True when the config was updated.
+    """
+    cfg = load_config()
+    servers = cfg.get("mcp_servers") or {}
+    if not isinstance(servers, dict):
+        return False
+    entry = servers.get(name)
+    if not isinstance(entry, dict):
+        logger.warning(
+            "Not writing auth: oauth for '%s': server entry disappeared "
+            "during login.",
+            name,
+        )
+        return False
+    current_url = entry.get("url")
+    if not isinstance(current_url, str) or not current_url.strip():
+        logger.warning(
+            "Not writing auth: oauth for '%s': server URL disappeared "
+            "during login.",
+            name,
+        )
+        return False
+    if (
+        not expected_url
+        or normalize_server_url(current_url) != normalize_server_url(expected_url)
+    ):
+        logger.warning(
+            "Not writing auth: oauth for '%s': configured URL changed during "
+            "login (%s -> %s).",
+            name,
+            redact_server_url(expected_url),
+            redact_server_url(current_url),
+        )
+        return False
+    if entry.get("headers"):
+        logger.warning(
+            "Not writing auth: oauth for '%s': headers were added during login; "
+            "refusing to convert a header-authenticated server to OAuth.",
+            name,
+        )
+        return False
+    auth_norm = str(entry.get("auth") or "").strip().lower()
+    if auth_norm == "oauth":
+        return False
+    if auth_norm:
+        logger.warning(
+            "Not writing auth: oauth for '%s': auth changed to %r during login.",
+            name,
+            entry.get("auth"),
+        )
+        return False
+    entry["auth"] = "oauth"
+    servers[name] = entry
+    cfg["mcp_servers"] = servers
+    save_config(cfg)
+    return True
 
 
 def _unwrap_exception_group(exc: BaseException) -> Exception:
@@ -323,6 +459,17 @@ def cmd_mcp_add(args):
         _info('  intellect mcp add myserver --preset mypreset')
         return
 
+    if url and auth_type == "oauth" and url_has_embedded_credentials(url):
+        _error(
+            f"URL for '{name}' contains embedded credentials (userinfo or a "
+            "sensitive query parameter) — refusing to start OAuth."
+        )
+        _info(
+            "Move static credentials into headers or remove them from the URL "
+            "(the URL is not printed here to avoid leaking them)."
+        )
+        return
+
     # Check if server already exists
     existing = _get_mcp_servers()
     if name in existing:
@@ -351,8 +498,12 @@ def cmd_mcp_add(args):
             from tools.mcp_oauth_manager import get_manager
             oauth_auth = get_manager().get_or_build_provider(name, url, None)
             if oauth_auth:
+                # Keep auth: oauth on the in-memory config so the probe below
+                # actually runs the OAuth flow. It is only persisted once a
+                # token for this URL exists on disk (see
+                # _drop_oauth_auth_without_token at each save point).
                 server_config["auth"] = "oauth"
-                _success("OAuth configured (tokens will be acquired on first connection)")
+                _success("OAuth provider ready — authorization will run during the connection probe")
                 oauth_ok=True
             else:
                 _warning("OAuth setup failed — MCP SDK auth module not available")
@@ -371,7 +522,7 @@ def cmd_mcp_add(args):
     elif url:
         # Prompt for API key / Bearer token for HTTP servers
         print()
-        _info(f"Connecting to {url}")
+        _info(f"Connecting to {redact_server_url(url)}")
         needs_auth = _confirm("Does this server require authentication?", default=True)
         if needs_auth:
             if auth_type == "header" or not auth_type:
@@ -400,8 +551,17 @@ def cmd_mcp_add(args):
     try:
         tools = _probe_single_server(name, server_config)
     except Exception as exc:
-        _error(f"Failed to connect: {exc}")
+        _error(f"Failed to connect: {_redact_urls_in_text(exc)}")
         if _confirm("Save config anyway (you can test later)?", default=False):
+            if _drop_oauth_auth_without_token(name, url, server_config):
+                _warning(
+                    "OAuth did not complete — no token was obtained, so "
+                    "auth: oauth was not saved."
+                )
+                _info(
+                    "Run `intellect mcp login " + name + "` after saving to "
+                    "authenticate."
+                )
             server_config["enabled"] = False
             _save_mcp_server(name, server_config)
             _success(f"Saved '{name}' to config (disabled)")
@@ -411,6 +571,12 @@ def cmd_mcp_add(args):
     if not tools:
         _warning("Server connected but reported no tools.")
         if _confirm("Save config anyway?", default=True):
+            if _drop_oauth_auth_without_token(name, url, server_config):
+                _warning(
+                    "No OAuth token was obtained — auth: oauth was not saved. "
+                    "Run `intellect mcp login " + name + "` after saving to "
+                    "authenticate."
+                )
             _save_mcp_server(name, server_config)
             _success(f"Saved '{name}' to config")
         return
@@ -468,6 +634,12 @@ def cmd_mcp_add(args):
 
     # ── Save ──────────────────────────────────────────────────────────
 
+    if _drop_oauth_auth_without_token(name, url, server_config):
+        _warning(
+            "Server responded without completing OAuth — no token was "
+            "obtained, so auth: oauth was not saved. Run `intellect mcp "
+            "login " + name + "` to authenticate."
+        )
     server_config["enabled"] = True
     _save_mcp_server(name, server_config)
 
@@ -494,15 +666,32 @@ def cmd_mcp_remove(args):
         _info("Cancelled.")
         return
 
+    removed_entry = existing.get(name)
+    removed_url = (
+        removed_entry.get("url")
+        if isinstance(removed_entry, dict)
+        and isinstance(removed_entry.get("url"), str)
+        else None
+    )
     _remove_mcp_server(name)
     _success(f"Removed '{name}' from config")
 
     # Clean up OAuth tokens if they exist — route through MCPOAuthManager so
     # any provider instance cached in the current process (e.g. from an
-    # earlier `intellect mcp test` in the same session) is evicted too.
+    # earlier `intellect mcp test` in the same session) is evicted too. Pass
+    # the removed URL and remaining server names so safe deletion never wipes
+    # another server's credential files (colliding sanitized names or files
+    # bound to a different URL are preserved).
+    other_names = tuple(
+        other
+        for other in _get_mcp_servers()
+        if other != name
+    )
     try:
         from tools.mcp_oauth_manager import get_manager
-        get_manager().remove(name)
+        get_manager().remove(
+            name, expected_url=removed_url, other_server_names=other_names
+        )
         _success("Cleaned up OAuth tokens")
     except Exception:
         logger.debug('non-critical operation failed', exc_info=True)
@@ -535,7 +724,7 @@ def cmd_mcp_list(args=None):
     for name, cfg in servers.items():
         # Transport info
         if "url" in cfg:
-            url = cfg["url"]
+            url = redact_server_url(cfg["url"])
             # Truncate long URLs
             if len(url) > 28:
                 url = url[:25] + "..."
@@ -597,7 +786,7 @@ def cmd_mcp_test(args):
 
     # Show transport info
     if "url" in cfg:
-        _info(f"Transport: HTTP → {cfg['url']}")
+        _info(f"Transport: HTTP → {redact_server_url(cfg['url'])}")
     else:
         cmd = cfg.get("command", "?")
         _info(f"Transport: stdio → {cmd}")
@@ -627,7 +816,10 @@ def cmd_mcp_test(args):
         elapsed_ms = (time.monotonic() - start) * 1000
     except Exception as exc:
         elapsed_ms = (time.monotonic() - start) * 1000
-        _error(f"Connection failed ({elapsed_ms:.0f}ms): {exc}")
+        _error(
+            f"Connection failed ({elapsed_ms:.0f}ms): "
+            f"{_redact_urls_in_text(exc)}"
+        )
         return
 
     _success(f"Connected ({elapsed_ms:.0f}ms)")
@@ -650,6 +842,11 @@ def cmd_mcp_login(args):
     MCPOAuthManager cache) and triggers a fresh OAuth flow via the
     existing probe path.
 
+    Also bootstraps a URL server that has no ``auth: oauth`` marker yet:
+    ``mcp add`` / catalog installs drop an unbacked marker and direct users
+    here. The probe runs with OAuth enabled in memory; the marker is only
+    written back to config.yaml after a URL-matched token is obtained.
+
     Use this when:
       - Tokens are stuck in a bad state (server revoked, refresh token
         consumed by an external process, etc.)
@@ -670,9 +867,42 @@ def cmd_mcp_login(args):
     if not url:
         _error(f"Server '{name}' has no URL — not an OAuth-capable server")
         return
-    if server_config.get("auth") != "oauth":
-        _error(f"Server '{name}' is not configured for OAuth (auth={server_config.get('auth')})")
+    if url_has_embedded_credentials(url):
+        _error(
+            f"Server '{name}' has a URL with embedded credentials (userinfo or "
+            "a sensitive query parameter) — refusing to start OAuth."
+        )
+        _info(
+            "Move static credentials into headers or remove them from the URL "
+            "(the URL is not printed here to avoid leaking them), then retry."
+        )
+        return
+    auth_value = server_config.get("auth")
+    auth_norm = str(auth_value or "").strip().lower()
+    if auth_norm != "oauth" and (auth_norm or server_config.get("headers")):
+        reason = f"auth={auth_value}"
+        if auth_norm != "oauth" and server_config.get("headers"):
+            reason += ", headers present"
+        _error(f"Server '{name}' is not configured for OAuth ({reason})")
         _info("Use `intellect mcp remove` + `intellect mcp add` to reconfigure auth.")
+        return
+
+    # Credential files are keyed by a sanitized server name; two configured
+    # servers can collide (e.g. "a.b" vs "a_b"). Forced logout would delete
+    # the shared files and break the other server, so refuse up front.
+    from tools.mcp_oauth import _safe_filename
+
+    collision = sorted(
+        other
+        for other in servers
+        if other != name and _safe_filename(other) == _safe_filename(name)
+    )
+    if collision:
+        _error(
+            f"Server '{name}' shares its local OAuth credential filename with: "
+            f"{', '.join(collision)}. Refusing to delete shared credentials; "
+            "remove or rename the other server first."
+        )
         return
 
     # Wipe both disk and in-memory cache so the next probe forces a fresh
@@ -682,14 +912,21 @@ def cmd_mcp_login(args):
         mgr = get_manager()
         mgr.remove(name)
     except Exception as exc:
-        _warning(f"Could not clear existing OAuth state: {exc}")
+        _warning(f"Could not clear existing OAuth state: {_redact_urls_in_text(exc)}")
 
     print()
     _info(f"Starting OAuth flow for '{name}'...")
 
+    # A URL server may not carry auth: oauth yet (mcp add / catalog installs
+    # strip the marker when no token was obtained). Run the probe against an
+    # in-memory copy with OAuth enabled so the SDK can complete the flow; only
+    # persist the marker after a matching token is confirmed on disk.
+    probe_config = dict(server_config)
+    probe_config["auth"] = "oauth"
+
     # Probe triggers the OAuth flow (browser redirect + callback capture).
     try:
-        tools = _probe_single_server(name, server_config)
+        tools = _probe_single_server(name, probe_config)
         # A clean probe is NOT proof of authentication. Some MCP servers
         # (notably Google's official Drive server) serve initialize +
         # tools/list WITHOUT auth, so the probe lists tools even when the
@@ -698,7 +935,7 @@ def cmd_mcp_login(args):
         # "Authenticated — N tools" in that case is a false success: every
         # real tool call later hangs until timeout because there's no token.
         # Verify a token actually landed on disk before claiming success.
-        if not _oauth_tokens_present(name):
+        if not _oauth_tokens_present(name, url):
             _warning(
                 "Server responded, but no OAuth token was obtained — "
                 "authentication did not complete."
@@ -710,22 +947,54 @@ def cmd_mcp_login(args):
                 "OAuth client yourself and add its credentials to config.yaml:"
             )
             print()
-            print(color(f"    mcp_servers:", Colors.DIM))
+            print(color("    mcp_servers:", Colors.DIM))
             print(color(f"      {name}:", Colors.DIM))
-            print(color(f"        url: {url}", Colors.DIM))
-            print(color(f"        auth: oauth", Colors.DIM))
-            print(color(f"        oauth:", Colors.DIM))
-            print(color(f"          client_id: \"<your-oauth-client-id>\"", Colors.DIM))
-            print(color(f"          client_secret: \"<your-oauth-client-secret>\"", Colors.DIM))
+            print(color(f"        url: {redact_server_url(url)}", Colors.DIM))
+            print(color("        auth: oauth", Colors.DIM))
+            print(color("        oauth:", Colors.DIM))
+            print(color("          client_id: \"<your-oauth-client-id>\"", Colors.DIM))
+            print(color("          client_secret: \"<your-oauth-client-secret>\"", Colors.DIM))
             print()
             _info("Then re-run `intellect mcp login " + name + "`.")
             return
+        try:
+            persisted_auth = _ensure_oauth_auth_marker(name, url)
+        except Exception as exc:
+            _warning(
+                f"Could not persist auth: oauth for '{name}': "
+                f"{_redact_urls_in_text(exc)}"
+            )
+            persisted_auth = False
         if tools:
             _success(f"Authenticated — {len(tools)} tool(s) available")
         else:
             _success("Authenticated (server reported no tools)")
+        if persisted_auth:
+            _info(f"Saved auth: oauth for '{name}' in config.")
+        else:
+            # The marker write is skipped when the entry already carries
+            # auth: oauth, or refused when the config changed during the
+            # (potentially multi-minute) probe. Tell the user in the latter case.
+            current_cfg = load_config()
+            current_servers = current_cfg.get("mcp_servers") or {}
+            current_entry = (
+                current_servers.get(name)
+                if isinstance(current_servers, dict)
+                else None
+            )
+            current_auth = (
+                str(current_entry.get("auth") or "").strip().lower()
+                if isinstance(current_entry, dict)
+                else ""
+            )
+            if current_auth != "oauth":
+                _warning(
+                    f"auth: oauth was not written for '{name}' because its "
+                    "config changed during login (URL, headers, or auth no "
+                    "longer permit it). Re-run `intellect mcp login " + name + "`."
+                )
     except Exception as exc:
-        _error(f"Authentication failed: {exc}")
+        _error(f"Authentication failed: {_redact_urls_in_text(exc)}")
 
 
 # ─── intellect mcp configure ────────────────────────────────────────────────────
@@ -755,7 +1024,7 @@ def cmd_mcp_configure(args):
     try:
         all_tools = _probe_single_server(name, cfg)
     except Exception as exc:
-        _error(f"Failed to connect: {exc}")
+        _error(f"Failed to connect: {_redact_urls_in_text(exc)}")
         return
 
     if not all_tools:
@@ -855,7 +1124,7 @@ def cmd_mcp_doctor(args):
             print(f"  ✓ {name}: {len(tools)} tool(s), {elapsed_ms:.0f} ms — {names}{more}")
             healthy.append(name)
         except Exception as exc:
-            print(f"  ✗ {name}: {str(exc)[:160]}")
+            print(f"  ✗ {name}: {_redact_urls_in_text(exc)[:160]}")
     print(f"\n{len(healthy)}/{len(servers)} server(s) healthy.")
 
 

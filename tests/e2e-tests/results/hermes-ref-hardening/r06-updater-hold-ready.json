@@ -1,0 +1,59 @@
+{
+  "mode": "hold",
+  "driver_pid": 67322,
+  "owner_identity": {
+    "owner_pid": 67322,
+    "owner_start_time": 1798607514
+  },
+  "token": {
+    "principal": "updater",
+    "owner_pid": 67322,
+    "owner_start_time": 1798607514,
+    "owned": [
+      {
+        "profile": "default",
+        "home": "/tmp/ia-r06-e2e-a1ymhn0j/iaint",
+        "via": "control-socket",
+        "already_draining": false,
+        "requested_at": "2026-12-30T05:11:54.938379+00:00",
+        "principal": "updater",
+        "reason": "intellect update gateway restart",
+        "owner_pid": 67322,
+        "owner_start_time": 1798607514,
+        "owner_alive": true
+      }
+    ],
+    "already_draining": []
+  },
+  "marker": {
+    "action": "drain",
+    "requested_at": "2026-12-30T05:11:54.938379+00:00",
+    "expires_at": "2026-12-30T06:11:54.938379+00:00",
+    "principal": "updater",
+    "reason": "intellect update gateway restart",
+    "epoch": "",
+    "max_age_seconds": 3600.0,
+    "version": 1,
+    "owner_pid": 67322,
+    "owner_start_time": 1798607514
+  },
+  "status": {
+    "ok": true,
+    "op": "status",
+    "pid": 67312,
+    "draining": true,
+    "drain_requested": true,
+    "owner_pid": 67322,
+    "owner_start_time": 1798607514,
+    "owner_alive": true,
+    "owner_stale": false,
+    "active_background_tasks": 0,
+    "gateway_state": "draining",
+    "active_agents": 0,
+    "marker_present": true,
+    "principal": "updater",
+    "reason": "intellect update gateway restart",
+    "expires_at": "2026-12-30T06:11:54.938379+00:00"
+  },
+  "ready_at": 1798607514.945157
+}

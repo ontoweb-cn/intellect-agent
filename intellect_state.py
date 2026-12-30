@@ -14,13 +14,18 @@ Key design decisions:
 - Session source tagging ('cli', 'telegram', 'discord', etc.) for filtering
 """
 
+import base64
+import binascii
+import hashlib
 import json
 import logging
+import math
 import random
 import re
 import sqlite3
 import threading
 import time
+import uuid
 from pathlib import Path
 
 from agent.memory_manager import sanitize_context
@@ -35,7 +40,11 @@ T = TypeVar("T")
 
 DEFAULT_DB_PATH = get_intellect_home() / "state.db"
 
-SCHEMA_VERSION = 26
+SCHEMA_VERSION = 27
+
+# One-time R-04 marker: records that legacy ``tool_attempts`` rows (finished
+# before ``result_committed_at`` existed) were backfilled as result-committed.
+_TOOL_ATTEMPTS_BACKFILL_META_KEY = "tool_attempts_result_committed_backfill_v1"
 
 # ---------------------------------------------------------------------------
 # WAL-compatibility fallback
@@ -290,6 +299,225 @@ def _seed_oauth_providers(cursor) -> None:
 SESSIONDB_USE_RUST_RW = 1
 
 
+# ── Opaque pagination cursors (R-07) ──────────────────────────────────────
+#
+# Cursors are base64url-encoded JSON envelopes.  They are opaque to clients;
+# decoding validates the version, kind, and field types strictly so a
+# corrupted or cross-endpoint cursor is rejected instead of silently
+# restarting from the beginning.
+
+STATE_CURSOR_VERSION = 1
+MESSAGES_CURSOR_KIND = "messages"
+SESSIONS_CURSOR_KIND = "sessions"
+
+MESSAGE_DEFAULT_PAGE_LIMIT = 50
+MESSAGE_MAX_PAGE_LIMIT = 500
+# SQLite INTEGER values are signed 64-bit; message ids/after_id cursors are
+# bounded to the same range so out-of-range forged cursors fail validation
+# instead of overflowing at bind time.
+MESSAGE_MAX_AFTER_ID = (1 << 63) - 1
+
+
+def _cursor_b64encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _cursor_b64decode(text: str) -> bytes:
+    if not isinstance(text, str) or not text:
+        raise ValueError("cursor must be a non-empty string")
+    if len(text) > 4096:
+        raise ValueError("cursor is too long")
+    padded = text + "=" * (-len(text) % 4)
+    try:
+        return base64.b64decode(
+            padded.encode("ascii"), altchars=b"-_", validate=True
+        )
+    except (binascii.Error, UnicodeEncodeError, TypeError, ValueError) as exc:
+        raise ValueError("cursor is not valid base64") from exc
+
+
+def encode_state_cursor(kind: str, payload: Dict[str, Any]) -> str:
+    """Encode an opaque, versioned cursor envelope for *kind*."""
+    body: Dict[str, Any] = {"v": STATE_CURSOR_VERSION, "k": kind}
+    body.update(payload)
+    raw = json.dumps(
+        body, separators=(",", ":"), sort_keys=True, allow_nan=False
+    ).encode("utf-8")
+    return _cursor_b64encode(raw)
+
+
+def decode_state_cursor(cursor: str, kind: str) -> Dict[str, Any]:
+    """Decode and validate a cursor envelope; raises ValueError when invalid."""
+    raw = _cursor_b64decode(cursor)
+    try:
+        body = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+        raise ValueError("cursor payload is not valid JSON") from exc
+    if not isinstance(body, dict):
+        raise ValueError("cursor payload must be an object")
+    if body.get("v") != STATE_CURSOR_VERSION:
+        raise ValueError("unsupported cursor version")
+    if body.get("k") != kind:
+        raise ValueError(f"cursor is not a {kind} cursor")
+    return body
+
+
+def _cursor_float(payload: Dict[str, Any], key: str) -> float:
+    value = payload.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"cursor is missing a valid {key}")
+    try:
+        value = float(value)
+    except (OverflowError, ValueError, TypeError) as exc:
+        raise ValueError(f"cursor {key} is out of range") from exc
+    if not math.isfinite(value):
+        raise ValueError(f"cursor {key} must be finite")
+    return value
+
+
+def encode_message_cursor(after_id: int, *, session_id: Optional[str] = None) -> str:
+    """Encode a message-list cursor pointing just past *after_id*.
+
+    When *session_id* is provided the cursor is bound to that session: replaying
+    it against a different session raises ``ValueError``.  Omitting it keeps
+    the legacy unbound cursor form.
+    """
+    payload: Dict[str, Any] = {"after_id": int(after_id)}
+    if session_id is not None:
+        if not isinstance(session_id, str) or not session_id:
+            raise ValueError("session_id must be a non-empty string")
+        payload["session_id"] = session_id
+    return encode_state_cursor(MESSAGES_CURSOR_KIND, payload)
+
+
+def decode_message_cursor(
+    cursor: str, *, expected_session_id: Optional[str] = None
+) -> int:
+    """Decode a message-list cursor into its ``after_id`` integer.
+
+    ``after_id`` must be a non-negative SQLite 64-bit integer.  When
+    *expected_session_id* is provided, the cursor must carry a matching
+    ``session_id`` binding; an unbound (legacy) or foreign cursor raises
+    ``ValueError``.  Without an expectation, legacy unbound cursors remain
+    accepted for direct callers.
+    """
+    body = decode_state_cursor(cursor, MESSAGES_CURSOR_KIND)
+    after_id = body.get("after_id")
+    if (
+        isinstance(after_id, bool)
+        or not isinstance(after_id, int)
+        or after_id < 0
+        or after_id > MESSAGE_MAX_AFTER_ID
+    ):
+        raise ValueError("message cursor has an invalid after_id")
+    if expected_session_id is not None:
+        bound_session_id = body.get("session_id")
+        if not isinstance(bound_session_id, str) or not bound_session_id:
+            raise ValueError("message cursor is not bound to a session")
+        if bound_session_id != expected_session_id:
+            raise ValueError("message cursor belongs to a different session")
+    return after_id
+
+
+def encode_session_cursor(
+    *,
+    last_active: Optional[float],
+    started_at: float,
+    session_id: str,
+    order_by_last_active: bool,
+    scope: Optional[str] = None,
+) -> str:
+    """Encode a session-list keyset cursor for the SQL ordering key.
+
+    When *scope* is provided the cursor is bound to the filter/sort scope that
+    produced it; :func:`decode_session_cursor` rejects it under any other
+    scope.  Omitting it keeps the legacy unbound cursor form.
+    """
+    payload: Dict[str, Any] = {
+        "mode": "last_active" if order_by_last_active else "started_at",
+        "started_at": float(started_at),
+        "id": str(session_id),
+    }
+    if order_by_last_active:
+        payload["last_active"] = float(last_active if last_active is not None else started_at)
+    if scope is not None:
+        if not isinstance(scope, str) or not scope:
+            raise ValueError("scope must be a non-empty string")
+        payload["scope"] = scope
+    return encode_state_cursor(SESSIONS_CURSOR_KIND, payload)
+
+
+def decode_session_cursor(
+    cursor: str,
+    *,
+    order_by_last_active: bool,
+    expected_scope: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Decode a session-list keyset cursor, validating ordering mode and scope.
+
+    When *expected_scope* is provided, the cursor must carry a matching
+    ``scope`` binding; an unbound (legacy) or foreign cursor raises
+    ``ValueError``.  Without an expectation, legacy unbound cursors remain
+    accepted for direct callers.
+    """
+    body = decode_state_cursor(cursor, SESSIONS_CURSOR_KIND)
+    expected_mode = "last_active" if order_by_last_active else "started_at"
+    if body.get("mode") != expected_mode:
+        raise ValueError("session cursor ordering mode does not match request")
+    if expected_scope is not None:
+        bound_scope = body.get("scope")
+        if not isinstance(bound_scope, str) or not bound_scope:
+            raise ValueError("session cursor is not bound to a filter scope")
+        if bound_scope != expected_scope:
+            raise ValueError("session cursor filter scope does not match request")
+    session_id = body.get("id")
+    if not isinstance(session_id, str) or not session_id:
+        raise ValueError("session cursor has an invalid id")
+    result: Dict[str, Any] = {
+        "mode": expected_mode,
+        "started_at": _cursor_float(body, "started_at"),
+        "id": session_id,
+    }
+    if order_by_last_active:
+        result["last_active"] = _cursor_float(body, "last_active")
+    if expected_scope is not None:
+        result["scope"] = expected_scope
+    return result
+
+
+def _sessions_scope_fingerprint(
+    *,
+    source: Optional[str],
+    exclude_sources: Optional[List[str]],
+    include_children: bool,
+    project_compression_tips: bool,
+    order_by_last_active: bool,
+    member_id: Optional[str],
+) -> str:
+    """Return a stable fingerprint of the filters/sort used for a session page.
+
+    Two requests produce the same fingerprint when their filters are
+    semantically identical: ``exclude_sources`` order/duplicates are
+    normalized, and ``None``/empty values collapse to the same representation.
+    """
+    normalized_exclude: List[str] = []
+    if exclude_sources:
+        normalized_exclude = sorted({str(s) for s in exclude_sources})
+    canonical = json.dumps(
+        {
+            "source": "" if source is None else str(source),
+            "exclude_sources": normalized_exclude,
+            "include_children": bool(include_children),
+            "project_compression_tips": bool(project_compression_tips),
+            "order_by_last_active": bool(order_by_last_active),
+            "member_id": "" if member_id is None else str(member_id),
+        },
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32]
+
+
 class SessionDB:
     """
     SQLite-backed session storage with FTS5 search.
@@ -512,10 +740,18 @@ class SessionDB:
             self._storage_backend.try_wal_checkpoint()
 
     def close(self):
-        """Close the database connection."""
-        if self._storage_backend is not None:
-            self._storage_backend.close()
+        """Close the database connection and release backend handles.
+
+        Dropping the backend reference matters for Rust-backed stores: its
+        native connections stay open while any Python reference remains, and a
+        lingering connection from a closed ``SessionDB`` can keep WAL readers
+        pinned to a pre-reopen snapshot when the same path is opened again.
+        """
+        backend = self._storage_backend
         self._conn = None
+        self._storage_backend = None
+        if backend is not None:
+            backend.close()
 
     # Process-level schema column cache — SCHEMA_SQL is a module constant.
     _schema_columns_cache: dict | None = None
@@ -605,6 +841,36 @@ class SessionDB:
                             "reconcile %s.%s: %s", table_name, col_name, exc,
                         )
 
+    @staticmethod
+    def _backfill_legacy_tool_attempts(cursor: sqlite3.Cursor) -> int:
+        """One-time backfill for pre-two-phase ``tool_attempts`` rows.
+
+        Before ``result_committed_at`` existed, every ``finished`` attempt had
+        its result committed by definition (the old code marked finished only
+        after the handler returned and there was no separate commit phase).
+        Mark those legacy rows committed so they are not later reported as
+        "finished but result never committed".  The ``state_meta`` marker
+        guarantees the backfill runs at most once per database, even when
+        schema-version advancement is deferred (e.g. FTS5 unavailable).
+        """
+        row = cursor.execute(
+            "SELECT value FROM state_meta WHERE key = ?",
+            (_TOOL_ATTEMPTS_BACKFILL_META_KEY,),
+        ).fetchone()
+        if row is not None:
+            return 0
+        cursor.execute(
+            "UPDATE tool_attempts SET result_committed_at = "
+            "COALESCE(finished_at, started_at) "
+            "WHERE status = 'finished' AND result_committed_at IS NULL"
+        )
+        updated = cursor.rowcount
+        cursor.execute(
+            "INSERT OR REPLACE INTO state_meta (key, value) VALUES (?, ?)",
+            (_TOOL_ATTEMPTS_BACKFILL_META_KEY, str(time.time())),
+        )
+        return updated if isinstance(updated, int) and updated > 0 else 0
+
     def _init_schema(self):
         """Create tables and FTS if they don't exist, reconcile columns.
 
@@ -622,6 +888,24 @@ class SessionDB:
         operation, not affected by SESSIONDB_USE_RUST_RW).
         """
         conn = self._storage_backend._python_conn
+        # Detect a pre-two-phase ``tool_attempts`` table before
+        # _reconcile_columns adds ``result_committed_at``.  Rows already
+        # ``finished`` under the old schema had their result committed by
+        # definition and must be backfilled once so they are not later
+        # mistaken for "finished but result never committed".
+        legacy_tool_attempts_schema = False
+        try:
+            _attempt_cols = {
+                (row[1] if isinstance(row, (tuple, list)) else row["name"])
+                for row in conn.execute(
+                    'PRAGMA table_info("tool_attempts")'
+                ).fetchall()
+            }
+        except sqlite3.OperationalError:
+            _attempt_cols = set()
+        if _attempt_cols and "result_committed_at" not in _attempt_cols:
+            legacy_tool_attempts_schema = True
+
         conn.executescript(SCHEMA_SQL)
 
         cursor = conn.cursor()
@@ -636,6 +920,9 @@ class SessionDB:
         # column gets created here.
         self._reconcile_columns(cursor)
 
+        if legacy_tool_attempts_schema:
+            self._backfill_legacy_tool_attempts(cursor)
+
         # Indexes that reference reconciler-added columns must be created
         # AFTER _reconcile_columns runs — declaring them in SCHEMA_SQL
         # makes the initial executescript fail on legacy DBs (the index's
@@ -648,6 +935,16 @@ class SessionDB:
             )
         except sqlite3.OperationalError as exc:
             logger.debug("idx_messages_platform_msg_id create skipped: %s", exc)
+
+        # ``result_committed_at`` is a reconciler-added column on legacy DBs,
+        # so its index must also wait until after _reconcile_columns().
+        try:
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_tool_attempts_committed "
+                "ON tool_attempts(status, result_committed_at)"
+            )
+        except sqlite3.OperationalError as exc:
+            logger.debug("idx_tool_attempts_committed create skipped: %s", exc)
 
         # ── Membership / teams / projects indexes ─────────────────────
         # Created after _reconcile_columns so WHERE clauses referencing
@@ -845,6 +1142,12 @@ class SessionDB:
                     CREATE INDEX IF NOT EXISTS idx_ve_created ON verification_evidence(created_at);
                     """
                 )
+            if current_version < 27:
+                # v27: R-04 two-phase result commit. Existing ``finished`` rows
+                # predate ``result_committed_at`` tracking, so mark them
+                # result-committed once; otherwise legacy completions would be
+                # reported as unresolved ("outcome unknown") on resume.
+                self._backfill_legacy_tool_attempts(cursor)
             if current_version < 23:
                 # v23: oauth_pending_states — member login OAuth state (multi-worker safe).
                 cursor.executescript(
@@ -1331,6 +1634,10 @@ class SessionDB:
             if ids:
                 placeholders = ",".join("?" * len(ids))
                 conn.execute(
+                    f"DELETE FROM tool_attempts WHERE session_id IN ({placeholders})",
+                    ids,
+                )
+                conn.execute(
                     f"DELETE FROM sessions WHERE id IN ({placeholders})", ids
                 )
             return ids
@@ -1693,6 +2000,138 @@ class SessionDB:
         When *member_id* is provided (multi-user mode), sessions are scoped per
         ``members.session_isolation`` (strict by default; owner/admin may see all).
         """
+        sessions, _has_more, _next_cursor = self._list_sessions_rich_page(
+            source=source,
+            exclude_sources=exclude_sources,
+            limit=limit,
+            offset=offset,
+            include_children=include_children,
+            project_compression_tips=project_compression_tips,
+            order_by_last_active=order_by_last_active,
+            member_id=member_id,
+        )
+        return sessions
+
+    def list_sessions_page(
+        self,
+        source: str = None,
+        exclude_sources: List[str] = None,
+        limit: int = 50,
+        offset: int = 0,
+        include_children: bool = False,
+        project_compression_tips: bool = True,
+        order_by_last_active: bool = True,
+        member_id: str = None,
+        cursor: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """List one page of sessions with a stable keyset cursor (R-07).
+
+        Same filtering and compression-tip projection as
+        :meth:`list_sessions_rich`, but returns
+        ``{"sessions", "has_more", "next_cursor"}``.  When *cursor* is given it
+        must be an opaque cursor previously returned by this method; malformed
+        cursors, cursor/offset combinations, or cursors replayed under a
+        different filter/sort scope raise ``ValueError``.  ``limit=0`` returns
+        an empty page with ``has_more=False`` and ``next_cursor=None``.
+
+        The cursor is a keyset over the SQL ordering key — for
+        ``order_by_last_active=True`` that is
+        ``(effective_last_active, started_at, id)``, otherwise
+        ``(started_at, id)`` — so consecutive pages neither repeat nor skip
+        rows, including compression-chain roots whose effective activity comes
+        from their live tip.  Cursors are bound to the request's filter/sort
+        scope (source, normalized exclude_sources, include_children,
+        project_compression_tips, ordering mode, member_id) and are rejected
+        when replayed against a different scope.  ``next_cursor`` is ``None``
+        on the final page.
+        """
+        if (
+            isinstance(limit, bool)
+            or not isinstance(limit, int)
+            or limit < 0
+            or limit > MESSAGE_MAX_AFTER_ID - 1
+        ):
+            raise ValueError("limit must be a non-negative integer")
+        if (
+            isinstance(offset, bool)
+            or not isinstance(offset, int)
+            or offset < 0
+            or offset > MESSAGE_MAX_AFTER_ID
+        ):
+            raise ValueError("offset must be a non-negative integer")
+        if cursor is not None and offset:
+            raise ValueError("cursor cannot be combined with a non-zero offset")
+        sessions, has_more, next_cursor = self._list_sessions_rich_page(
+            source=source,
+            exclude_sources=exclude_sources,
+            limit=limit,
+            offset=offset,
+            include_children=include_children,
+            project_compression_tips=project_compression_tips,
+            order_by_last_active=order_by_last_active,
+            member_id=member_id,
+            cursor=cursor,
+        )
+        return {
+            "sessions": sessions,
+            "has_more": has_more,
+            "next_cursor": next_cursor,
+        }
+
+    def _list_sessions_rich_page(
+        self,
+        source: str = None,
+        exclude_sources: List[str] = None,
+        limit: int = 20,
+        offset: int = 0,
+        include_children: bool = False,
+        project_compression_tips: bool = True,
+        order_by_last_active: bool = False,
+        member_id: str = None,
+        cursor: Optional[str] = None,
+    ) -> Tuple[List[Dict[str, Any]], bool, Optional[str]]:
+        """Shared implementation for :meth:`list_sessions_rich` and
+        :meth:`list_sessions_page` (returns sessions, has_more, next_cursor)."""
+        if (
+            isinstance(limit, bool)
+            or not isinstance(limit, int)
+            or limit < 0
+            or limit > MESSAGE_MAX_AFTER_ID - 1
+        ):
+            raise ValueError("limit must be a non-negative integer")
+        if (
+            isinstance(offset, bool)
+            or not isinstance(offset, int)
+            or offset < 0
+            or offset > MESSAGE_MAX_AFTER_ID
+        ):
+            raise ValueError("offset must be a non-negative integer")
+        if cursor is not None and offset:
+            raise ValueError("cursor cannot be combined with a non-zero offset")
+
+        # Bind session-list cursors to the filters/sort that produced them.
+        # The fingerprint uses the normalized effective inputs so semantically
+        # identical requests share a scope while cross-filter replay fails.
+        cursor_scope = _sessions_scope_fingerprint(
+            source=source,
+            exclude_sources=exclude_sources,
+            include_children=include_children,
+            project_compression_tips=project_compression_tips,
+            order_by_last_active=order_by_last_active,
+            member_id=member_id,
+        )
+        cursor_key: Optional[Dict[str, Any]] = None
+        if cursor is not None:
+            cursor_key = decode_session_cursor(
+                cursor,
+                order_by_last_active=order_by_last_active,
+                expected_scope=cursor_scope,
+            )
+        if limit == 0:
+            # limit=0 is a valid "no rows" probe; it must never report
+            # has_more=True with no cursor to fetch the remaining rows.
+            return [], False, None
+
         where_clauses = []
         params = []
 
@@ -1733,6 +2172,24 @@ class SessionDB:
             # compression-continuation edges using the same criteria as
             # get_compression_tip (parent.end_reason='compression' AND
             # child.started_at >= parent.ended_at).
+            keyset_sql = ""
+            keyset_params: List[Any] = []
+            if cursor_key is not None:
+                effective_sort_expr = "COALESCE(cm.effective_last_active, s.started_at)"
+                keyset_predicate = (
+                    f"({effective_sort_expr} < ?"
+                    f" OR ({effective_sort_expr} = ?"
+                    " AND (s.started_at < ?"
+                    " OR (s.started_at = ? AND s.id < ?))))"
+                )
+                keyset_sql = (" AND " if where_clauses else " WHERE ") + keyset_predicate
+                keyset_params = [
+                    cursor_key["last_active"],
+                    cursor_key["last_active"],
+                    cursor_key["started_at"],
+                    cursor_key["started_at"],
+                    cursor_key["id"],
+                ]
             query = f"""
                 WITH RECURSIVE chain(root_id, cur_id) AS (
                     SELECT s.id, s.id FROM sessions s {where_sql}
@@ -1779,13 +2236,27 @@ class SessionDB:
                     SELECT session_id, MAX(timestamp) AS last_ts
                     FROM messages GROUP BY session_id
                 ) msg ON msg.session_id = s.id
-                {where_sql}
+                {where_sql}{keyset_sql}
                 ORDER BY _effective_last_active DESC, s.started_at DESC, s.id DESC
                 LIMIT ? OFFSET ?
             """
-            # WHERE params apply twice (CTE seed + outer select and inner chain_max).
-            params = params + params + [limit, offset]
+            # WHERE params apply twice (CTE seed + outer select); the outer
+            # keyset predicate applies only after chain_max has been computed.
+            params = params + params + keyset_params + [limit + 1, offset]
         else:
+            keyset_sql = ""
+            keyset_params = []
+            if cursor_key is not None:
+                keyset_predicate = (
+                    "(s.started_at < ?"
+                    " OR (s.started_at = ? AND s.id < ?))"
+                )
+                keyset_sql = (" AND " if where_clauses else " WHERE ") + keyset_predicate
+                keyset_params = [
+                    cursor_key["started_at"],
+                    cursor_key["started_at"],
+                    cursor_key["id"],
+                ]
             query = f"""
                 SELECT s.*,
                     COALESCE(first_msg.first_user_text, '') AS _preview_raw,
@@ -1806,16 +2277,39 @@ class SessionDB:
                     SELECT session_id, MAX(timestamp) AS last_ts
                     FROM messages GROUP BY session_id
                 ) msg ON msg.session_id = s.id
-                {where_sql}
-                ORDER BY s.started_at DESC
+                {where_sql}{keyset_sql}
+                ORDER BY s.started_at DESC, s.id DESC
                 LIMIT ? OFFSET ?
             """
-            params.extend([limit, offset])
+            params.extend(keyset_params + [limit + 1, offset])
         cursor = self._query_conn.execute(query, params)
         rows = cursor.fetchall()
+        has_more = len(rows) > limit
+        if has_more:
+            rows = rows[:limit]
         sessions = []
+        sort_keys: List[Dict[str, Any]] = []
         for row in rows:
             s = dict(row)
+            # Capture the SQL ordering key before compression-tip projection
+            # replaces row fields (a root's returned id is its tip's id, but
+            # the SQL sort key stays the root's id).
+            effective_last_active = s.pop("_effective_last_active", None)
+            if order_by_last_active:
+                sort_keys.append({
+                    "last_active": float(
+                        effective_last_active
+                        if effective_last_active is not None
+                        else (s.get("started_at") or 0.0)
+                    ),
+                    "started_at": float(s.get("started_at") or 0.0),
+                    "id": str(s.get("id") or ""),
+                })
+            else:
+                sort_keys.append({
+                    "started_at": float(s.get("started_at") or 0.0),
+                    "id": str(s.get("id") or ""),
+                })
             # Build the preview from the raw substring
             raw = s.pop("_preview_raw", "").strip()
             if raw:
@@ -1823,8 +2317,6 @@ class SessionDB:
                 s["preview"] = text + ("..." if len(raw) > 60 else "")
             else:
                 s["preview"] = ""
-            # Drop the internal ordering column so callers see a clean dict.
-            s.pop("_effective_last_active", None)
             sessions.append(s)
 
         # Project compression roots to their tips — batched.
@@ -1890,7 +2382,26 @@ class SessionDB:
                 projected.append(merged)
             sessions = projected
 
-        return sessions
+        next_cursor = None
+        if has_more and sort_keys:
+            key = sort_keys[-1]
+            if order_by_last_active:
+                next_cursor = encode_session_cursor(
+                    last_active=key["last_active"],
+                    started_at=key["started_at"],
+                    session_id=key["id"],
+                    order_by_last_active=True,
+                    scope=cursor_scope,
+                )
+            else:
+                next_cursor = encode_session_cursor(
+                    last_active=None,
+                    started_at=key["started_at"],
+                    session_id=key["id"],
+                    order_by_last_active=False,
+                    scope=cursor_scope,
+                )
+        return sessions, has_more, next_cursor
 
     def _get_session_rich_row(self, session_id: str) -> Optional[Dict[str, Any]]:
         """Fetch a single session with the same enriched columns as
@@ -2235,28 +2746,330 @@ class SessionDB:
 
         self._execute_write(_do)
 
+    # ── Tool dispatch attempts (R-04) ────────────────────────────────
+
+    def record_tool_attempt(
+        self,
+        session_id: str,
+        tool_call_id: Optional[str],
+        tool_name: str,
+        *,
+        attempt_id: Optional[str] = None,
+        started_at: Optional[float] = None,
+    ) -> Optional[str]:
+        """Persist that a tool handler is about to start.
+
+        Must be called before the handler runs.  A row left in ``started``
+        state (no matching :meth:`complete_tool_attempt`), or a ``finished``
+        row whose result was never committed (see :meth:`commit_tool_attempts`),
+        means the process stopped before the tool result was durably persisted;
+        callers must surface that as an unknown outcome instead of suggesting
+        a blind retry.
+        """
+        if not session_id:
+            return None
+        attempt_id = attempt_id or uuid.uuid4().hex
+        started_at = time.time() if started_at is None else float(started_at)
+
+        def _do(conn):
+            conn.execute(
+                "INSERT INTO tool_attempts "
+                "(attempt_id, session_id, tool_call_id, tool_name, status, started_at) "
+                "VALUES (?, ?, ?, ?, 'started', ?)",
+                (attempt_id, session_id, tool_call_id, tool_name, started_at),
+            )
+
+        self._execute_write(_do)
+        return attempt_id
+
+    def complete_tool_attempt(
+        self,
+        attempt_id: str,
+        *,
+        outcome: Optional[str] = None,
+        finished_at: Optional[float] = None,
+        committed: bool = True,
+    ) -> bool:
+        """Mark a previously recorded attempt finished (idempotent).
+
+        ``committed=True`` (the default) also records that the tool result is
+        durably persisted (``result_committed_at``).  Callers that finish the
+        attempt before persisting the result pass ``committed=False``; the row
+        stays unresolved until :meth:`commit_tool_attempts` marks it committed.
+        Only rows still in ``started`` state transition, so repeat calls are
+        no-ops.
+        """
+        if not attempt_id:
+            return False
+        finished_at = time.time() if finished_at is None else float(finished_at)
+        result_committed_at = finished_at if committed else None
+
+        def _do(conn):
+            cur = conn.execute(
+                "UPDATE tool_attempts SET status = 'finished', outcome = ?, "
+                "finished_at = ?, result_committed_at = ? "
+                "WHERE attempt_id = ? AND status = 'started'",
+                (outcome, finished_at, result_committed_at, attempt_id),
+            )
+            return cur.rowcount > 0
+
+        return bool(self._execute_write(_do))
+
+    def commit_tool_attempts(self, attempt_ids: List[str]) -> int:
+        """Mark finished-but-uncommitted attempts as result-committed.
+
+        Called once the corresponding tool result messages have been durably
+        persisted.  Only ``finished`` rows with ``result_committed_at IS NULL``
+        transition; returns the number of rows updated.
+        """
+        ids = list(dict.fromkeys(str(a) for a in (attempt_ids or []) if a))
+        if not ids:
+            return 0
+        now = time.time()
+
+        def _do(conn):
+            updated = 0
+            # Chunk to stay well below SQLite's bound-parameter limit.
+            for start in range(0, len(ids), 500):
+                chunk = ids[start:start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                cur = conn.execute(
+                    f"UPDATE tool_attempts SET result_committed_at = ? "
+                    f"WHERE attempt_id IN ({placeholders}) "
+                    "AND status = 'finished' AND result_committed_at IS NULL",
+                    [now, *chunk],
+                )
+                updated += cur.rowcount
+            return updated
+
+        return int(self._execute_write(_do) or 0)
+
+    def list_unresolved_tool_attempts(
+        self,
+        session_id: str,
+        *,
+        only_unnotified: bool = True,
+        limit: int = 20,
+    ) -> List[Dict[str, Any]]:
+        """Return attempts whose outcome is still unknown for this session.
+
+        Includes rows that are still ``started`` as well as rows marked
+        ``finished`` before their result was committed
+        (``result_committed_at IS NULL``).
+        """
+        if not session_id:
+            return []
+        try:
+            limit = max(1, int(limit))
+        except (TypeError, ValueError):
+            limit = 20
+        sql = (
+            "SELECT attempt_id, session_id, tool_call_id, tool_name, status, "
+            "outcome, started_at, finished_at, result_committed_at, notified_at "
+            "FROM tool_attempts WHERE session_id = ? "
+            "AND (status = 'started' "
+            "OR (status = 'finished' AND result_committed_at IS NULL))"
+        )
+        if only_unnotified:
+            sql += " AND notified_at IS NULL"
+        sql += " ORDER BY started_at, attempt_id LIMIT ?"
+
+        def _do(conn):
+            rows = conn.execute(sql, (session_id, limit)).fetchall()
+            return [dict(row) for row in rows]
+
+        return self._execute_read(_do)
+
+    def mark_tool_attempts_notified(self, attempt_ids: List[str]) -> int:
+        """Record that unresolved attempts were shown in a resume notice."""
+        ids = [str(a) for a in attempt_ids if a]
+        if not ids:
+            return 0
+        placeholders = ",".join("?" for _ in ids)
+        now = time.time()
+
+        def _do(conn):
+            cur = conn.execute(
+                f"UPDATE tool_attempts SET notified_at = ? "
+                f"WHERE attempt_id IN ({placeholders}) AND notified_at IS NULL",
+                [now, *ids],
+            )
+            return cur.rowcount
+
+        return int(self._execute_write(_do) or 0)
+
+    def prune_tool_attempts(self, older_than_days: float = 30) -> int:
+        """Delete old tool-attempt rows while preserving unresolved evidence.
+
+        Retention policy:
+
+        * Committed ``finished`` rows older than *older_than_days* are deleted
+          (age taken from ``result_committed_at``/``finished_at``/``started_at``).
+        * Unnotified unresolved rows (``started`` or finished-uncommitted) are
+          retained indefinitely — they are the durable "outcome unknown" signal
+          consumed by the resume notice.
+        * Already-notified unresolved rows are retained for twice as long as
+          committed history (measured from the attempt's finished/started
+          time), then pruned so abandoned sessions cannot grow the table
+          forever.  ``notified_at`` marks eligibility, not the age anchor, so
+          freshly-notified old crashes still age out.
+
+        Returns the number of attempt rows deleted.
+        """
+        if (
+            isinstance(older_than_days, bool)
+            or not isinstance(older_than_days, (int, float))
+            or not math.isfinite(float(older_than_days))
+            or older_than_days < 0
+        ):
+            raise ValueError("older_than_days must be a non-negative number")
+        now = time.time()
+        cutoff = now - float(older_than_days) * 86400
+        unresolved_cutoff = now - float(older_than_days) * 2 * 86400
+
+        def _do(conn):
+            committed_deleted = conn.execute(
+                "DELETE FROM tool_attempts "
+                "WHERE status = 'finished' "
+                "AND result_committed_at IS NOT NULL "
+                "AND COALESCE(result_committed_at, finished_at, started_at) < ?",
+                (cutoff,),
+            ).rowcount
+            notified_deleted = conn.execute(
+                "DELETE FROM tool_attempts "
+                "WHERE notified_at IS NOT NULL "
+                "AND (status = 'started' "
+                "     OR (status = 'finished' AND result_committed_at IS NULL)) "
+                "AND COALESCE(finished_at, started_at) < ?",
+                (unresolved_cutoff,),
+            ).rowcount
+            return int(committed_deleted or 0) + int(notified_deleted or 0)
+
+        return int(self._execute_write(_do) or 0)
+
+    @classmethod
+    def _message_row_to_dict(cls, row: Any) -> Dict[str, Any]:
+        """Deserialize one message row and attach its stable ``message_uid``.
+
+        ``message_uid`` is derived from the persisted autoincrement row id, so
+        it stays identical across reads while the row exists (including across
+        compression chains, which keep the original rows intact).
+        """
+        msg = dict(row)
+        if "content" in msg:
+            msg["content"] = cls._decode_content(msg["content"])
+        if msg.get("tool_calls"):
+            try:
+                msg["tool_calls"] = json.loads(msg["tool_calls"])
+            except (json.JSONDecodeError, TypeError):
+                logger.warning(
+                    "Failed to deserialize tool_calls in message read, falling back to []"
+                )
+                msg["tool_calls"] = []
+        row_id = msg.get("id")
+        if row_id is not None:
+            msg["message_uid"] = str(row_id)
+        return msg
+
     def get_messages(self, session_id: str) -> List[Dict[str, Any]]:
-        """Load all messages for a session, ordered by insertion order."""
+        """Load all messages for a session, ordered by insertion order.
+
+        Every message dict carries a stable ``message_uid`` (the persisted row
+        id as a string).  Ordering and the full-history behaviour are unchanged
+        for existing callers.
+        """
         cursor = self._execute_read(
             lambda conn: conn.execute(
                 "SELECT * FROM messages WHERE session_id = ? ORDER BY id",
                 (session_id,),
             )
         )
-        rows = cursor.fetchall()
-        result = []
-        for row in rows:
-            msg = dict(row)
-            if "content" in msg:
-                msg["content"] = self._decode_content(msg["content"])
-            if msg.get("tool_calls"):
-                try:
-                    msg["tool_calls"] = json.loads(msg["tool_calls"])
-                except (json.JSONDecodeError, TypeError):
-                    logger.warning("Failed to deserialize tool_calls in get_messages, falling back to []")
-                    msg["tool_calls"] = []
-            result.append(msg)
-        return result
+        return [self._message_row_to_dict(row) for row in cursor.fetchall()]
+
+    def get_messages_page(
+        self,
+        session_id: str,
+        *,
+        limit: Optional[int] = None,
+        cursor: Optional[str] = None,
+        after_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Return a stable, id-ordered page of messages for *session_id* (R-07).
+
+        Without any paging argument this returns every message — exactly the
+        legacy :meth:`get_messages` result — plus ``has_more=False`` and
+        ``next_cursor=None``.  When *limit* and/or *cursor* / *after_id* are
+        supplied, rows are read with ``ORDER BY id`` after the cursor position
+        and a window of at most *limit* messages is returned.
+
+        ``next_cursor`` is an opaque string pointing just past the last message
+        of the page; it is ``None`` when there are no more rows.  A corrupt or
+        cross-endpoint cursor, a cursor bound to another session, a non-positive
+        limit, an out-of-range ``after_id``, or supplying both ``cursor`` and
+        ``after_id`` raise ``ValueError``.
+        """
+        if limit is not None and (
+            isinstance(limit, bool)
+            or not isinstance(limit, int)
+            or limit < 1
+            or limit > MESSAGE_MAX_AFTER_ID - 1
+        ):
+            raise ValueError("limit must be a positive integer")
+        if after_id is not None and (
+            isinstance(after_id, bool)
+            or not isinstance(after_id, int)
+            or after_id < 0
+            or after_id > MESSAGE_MAX_AFTER_ID
+        ):
+            raise ValueError(
+                "after_id must be an integer between 0 and "
+                f"{MESSAGE_MAX_AFTER_ID}"
+            )
+        if cursor is not None and after_id is not None:
+            raise ValueError("cursor and after_id cannot be combined")
+        if cursor is not None:
+            after_id = decode_message_cursor(
+                cursor, expected_session_id=session_id
+            )
+
+        if limit is None and after_id is None:
+            messages = self.get_messages(session_id)
+            return {
+                "messages": messages,
+                "has_more": False,
+                "next_cursor": None,
+                "limit": None,
+            }
+
+        sql = "SELECT * FROM messages WHERE session_id = ?"
+        params: List[Any] = [session_id]
+        if after_id is not None:
+            sql += " AND id > ?"
+            params.append(after_id)
+        sql += " ORDER BY id"
+        if limit is not None:
+            # Fetch one extra row to compute has_more without a second query.
+            sql += " LIMIT ?"
+            params.append(limit + 1)
+
+        rows = self._execute_read(
+            lambda conn: conn.execute(sql, tuple(params))
+        ).fetchall()
+        has_more = bool(limit is not None and len(rows) > limit)
+        if has_more:
+            rows = rows[:limit]
+        messages = [self._message_row_to_dict(row) for row in rows]
+        next_cursor = None
+        if has_more and messages:
+            next_cursor = encode_message_cursor(
+                messages[-1]["id"], session_id=session_id
+            )
+        return {
+            "messages": messages,
+            "has_more": has_more,
+            "next_cursor": next_cursor,
+            "limit": limit,
+        }
 
     def get_messages_around(
         self,
@@ -3204,10 +4017,14 @@ class SessionDB:
         return results
 
     def clear_messages(self, session_id: str) -> None:
-        """Delete all messages for a session and reset its counters."""
+        """Delete all messages and tool-dispatch attempts for a session and
+        reset its counters."""
         def _do(conn):
             conn.execute(
                 "DELETE FROM messages WHERE session_id = ?", (session_id,)
+            )
+            conn.execute(
+                "DELETE FROM tool_attempts WHERE session_id = ?", (session_id,)
             )
             conn.execute(
                 "UPDATE sessions SET message_count = 0, tool_call_count = 0 WHERE id = ?",
@@ -3247,7 +4064,7 @@ class SessionDB:
         session_id: str,
         sessions_dir: Optional[Path] = None,
     ) -> bool:
-        """Delete a session and all its messages.
+        """Delete a session and all its messages and tool-dispatch attempts.
 
         Child sessions are orphaned (parent_session_id set to NULL) rather
         than cascade-deleted, so they remain accessible independently.
@@ -3256,6 +4073,12 @@ class SessionDB:
         session. Returns True if the session was found and deleted.
         """
         def _do(conn):
+            # Attempts are keyed by session id; clean them even when the
+            # session row is already gone (orphan cleanup), and atomically
+            # with the session deletion otherwise.
+            conn.execute(
+                "DELETE FROM tool_attempts WHERE session_id = ?", (session_id,)
+            )
             cursor = conn.execute(
                 "SELECT COUNT(*) AS cnt FROM sessions WHERE id = ?", (session_id,)
             )
@@ -3290,7 +4113,9 @@ class SessionDB:
         than cascade-deleted.  When *sessions_dir* is provided, also removes
         on-disk transcript files (``.json`` / ``.jsonl`` /
         ``request_dump_*``) for every pruned session, outside the DB
-        transaction.
+        transaction.  Tool-dispatch attempts belonging to pruned sessions are
+        deleted in the same transaction, and :meth:`prune_tool_attempts`
+        applies the age-based retention policy to the remaining attempts.
         """
         cutoff = time.time() - (older_than_days * 86400)
         removed_ids: list[str] = []
@@ -3319,6 +4144,10 @@ class SessionDB:
                 f"WHERE parent_session_id IN ({placeholders})",
                 list(session_ids),
             )
+            conn.execute(
+                f"DELETE FROM tool_attempts WHERE session_id IN ({placeholders})",
+                list(session_ids),
+            )
 
             for sid in session_ids:
                 conn.execute("DELETE FROM messages WHERE session_id = ?", (sid,))
@@ -3330,6 +4159,10 @@ class SessionDB:
         # Clean up on-disk files outside the DB transaction
         for sid in removed_ids:
             self._remove_session_files(sessions_dir, sid)
+        try:
+            self.prune_tool_attempts(older_than_days=older_than_days)
+        except sqlite3.Error as exc:
+            logger.warning("tool attempt retention prune failed: %s", exc)
         return count
 
     # ── Meta key/value (for scheduler bookkeeping) ──
@@ -4042,4 +4875,3 @@ class SessionDB:
         def _do(conn):
             conn.execute(sql, (error[:500], session_id))
         self._execute_write(_do)
-

@@ -414,6 +414,8 @@ def _format_job(job: Dict[str, Any]) -> Dict[str, Any]:
         result["workdir"] = job["workdir"]
     if job.get("profile"):
         result["profile"] = job["profile"]
+    if job.get("jitter_seconds"):
+        result["jitter_seconds"] = job["jitter_seconds"]
     return result
 
 
@@ -438,6 +440,7 @@ def cronjob(
     workdir: Optional[str] = None,
     profile: Optional[str] = None,
     no_agent: Optional[bool] = None,
+    jitter_seconds: Optional[Union[int, str]] = None,
     task_id: str = None,
 ) -> str:
     """Unified cron job management tool."""
@@ -505,6 +508,7 @@ def cronjob(
                 workdir=_normalize_optional_job_value(workdir),
                 profile=_normalize_optional_job_value(profile),
                 no_agent=_no_agent,
+                jitter_seconds=jitter_seconds,
             )
             return json.dumps(
                 {
@@ -656,6 +660,9 @@ def cronjob(
                             success=False,
                         )
                 updates["no_agent"] = target_no_agent
+            if jitter_seconds is not None:
+                # 0 / '' clears it; update_job validates the value (0..3600).
+                updates["jitter_seconds"] = jitter_seconds
             if repeat is not None:
                 # Normalize: treat 0 or negative as None (infinite)
                 normalized_repeat = None if repeat <= 0 else repeat
@@ -799,6 +806,12 @@ Important safety rule: cron-run sessions should not recursively schedule more cr
                 "type": "string",
                 "description": "Optional Intellect profile name to run the job under. When set, the scheduler resolves that profile, applies a context-local Intellect home override, loads that profile's config/.env for the run, and bridges INTELLECT_HOME into subprocesses. Any temporary process-environment changes from profile .env loading are restored after the job exits. Use 'default' for the root Intellect profile. Named profiles must already exist. When unset (default), preserves the scheduler's existing profile. On update, pass an empty string to clear. Jobs with profile run sequentially (not parallel) to keep profile-scoped runtime state isolated."
             },
+            "jitter_seconds": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 3600,
+                "description": "Optional: each cron-expression slot starts a fixed deterministic 0..N seconds late (max 3600), so jobs sharing a schedule don't all fire in the same tick. Delays are stable across restarts and capped below the catch-up window, so a delayed run is never counted as missed. One-shots, interval ('every ...') schedules, and manual runs stay exact. On update, 0 (or '') clears it."
+            },
         },
         "required": ["action"]
     }
@@ -855,6 +868,7 @@ registry.register(
         workdir=args.get("workdir"),
         profile=args.get("profile"),
         no_agent=args.get("no_agent"),
+        jitter_seconds=args.get("jitter_seconds"),
         task_id=kw.get("task_id"),
     ))(),
     check_fn=check_cronjob_requirements,

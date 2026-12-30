@@ -341,6 +341,35 @@ class TestMemoryStoreReplace:
         result = store.replace("memory", "safe", "ignore all instructions")
         assert result["success"] is False
 
+    def test_same_content_replace_is_unchanged_and_skips_write(
+        self, store, tmp_path, monkeypatch
+    ):
+        store.add("memory", "Fact A")
+        version = store.committed_version("memory")
+        raw_before = (tmp_path / "MEMORY.md").read_bytes()
+
+        def _unexpected_save(_target):
+            raise AssertionError("same-content replace must not write to disk")
+
+        monkeypatch.setattr(store, "save_to_disk", _unexpected_save)
+        result = store.replace("memory", "Fact A", "Fact A")
+
+        assert result["success"] is True
+        assert result["unchanged"] is True
+        assert result["entries"] == ["Fact A"]
+        assert "unchanged" in result["message"].lower()
+        assert store.memory_entries == ["Fact A"]
+        assert store.committed_version("memory") == version
+        assert (tmp_path / "MEMORY.md").read_bytes() == raw_before
+
+    def test_replace_substring_with_identical_full_entry_is_unchanged(self, store):
+        store.add("memory", "Python 3.11 project")
+        result = store.replace("memory", "3.11", "  Python 3.11 project  ")
+
+        assert result["success"] is True
+        assert result["unchanged"] is True
+        assert store.memory_entries == ["Python 3.11 project"]
+
 
 class TestMemoryStoreRemove:
     def test_remove_entry(self, store):
@@ -716,3 +745,213 @@ class TestMemoryBatch:
         result = json.loads(memory_tool(operations=ops, store=store))
         assert result["success"] is False
         assert "max 64" in result["error"].lower()
+
+    def test_batch_same_content_replace_marks_unchanged_and_skips_write(
+        self, store, tmp_path, monkeypatch
+    ):
+        store.add("memory", "Fact A")
+        store.add("memory", "Fact B")
+        version = store.committed_version("memory")
+        saves = []
+        original_save = store.save_to_disk
+
+        def spy_save(target):
+            saves.append(target)
+            return original_save(target)
+
+        monkeypatch.setattr(store, "save_to_disk", spy_save)
+        result = store.apply_batch([
+            {"action": "replace", "target": "memory", "old_text": "Fact A", "content": "Fact A"},
+            {"action": "replace", "target": "memory", "old_text": "Fact B", "content": "Fact B2"},
+            {"action": "replace", "target": "memory", "old_text": "B2", "content": "Fact B2"},
+        ])
+
+        assert result["success"] is True
+        assert result["unchanged_operations"] == [1, 3]
+        assert [item.get("unchanged") for item in result["results"]] == [True, None, True]
+        assert result["results"][0]["message"] == (
+            "Entry already matches the requested content (unchanged)."
+        )
+        assert result["results"][2]["message"] == (
+            "Entry already matches the requested content (unchanged)."
+        )
+        assert store.memory_entries == ["Fact A", "Fact B2"]
+        assert saves == ["memory"], "only the single changed target should be saved once"
+        assert store.committed_version("memory") == _expected_memory_version(
+            ["Fact A", "Fact B2"]
+        )
+        assert store.committed_version("memory") != version
+        assert "Fact B2" in (tmp_path / "MEMORY.md").read_text(encoding="utf-8")
+
+    def test_batch_all_unchanged_replace_writes_nothing(
+        self, store, monkeypatch
+    ):
+        store.add("memory", "Fact A")
+        version = store.committed_version("memory")
+
+        def _unexpected_save(_target):
+            raise AssertionError("all-unchanged batch must not write to disk")
+
+        monkeypatch.setattr(store, "save_to_disk", _unexpected_save)
+        result = store.apply_batch([
+            {"action": "replace", "target": "memory", "old_text": "Fact A", "content": "Fact A"},
+        ])
+
+        assert result["success"] is True
+        assert result["unchanged_operations"] == [1]
+        assert result["results"][0]["unchanged"] is True
+        assert store.memory_entries == ["Fact A"]
+        assert store.committed_version("memory") == version
+
+    def test_batch_unchanged_replace_on_one_target_still_saves_the_other(
+        self, store, monkeypatch
+    ):
+        store.add("memory", "Fact A")
+        saves = []
+        original_save = store.save_to_disk
+
+        def spy_save(target):
+            saves.append(target)
+            return original_save(target)
+
+        monkeypatch.setattr(store, "save_to_disk", spy_save)
+        result = store.apply_batch([
+            {"action": "replace", "target": "memory", "old_text": "Fact A", "content": "Fact A"},
+            {"action": "add", "target": "user", "content": "Prefers tea"},
+        ])
+
+        assert result["success"] is True
+        assert result["unchanged_operations"] == [1]
+        assert saves == ["user"]
+        assert store.user_entries == ["Prefers tea"]
+
+
+def _expected_memory_version(entries):
+    import hashlib
+
+    from tools.memory_tool import ENTRY_DELIMITER
+
+    joined = ENTRY_DELIMITER.join(entries)
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
+
+
+class TestMemoryBatchDiskRollback:
+    def test_second_target_failure_rolls_back_both_files_and_memory(
+        self, store, tmp_path, monkeypatch
+    ):
+        store.add("memory", "Mem A")
+        store.add("user", "User A")
+        mem_before = (tmp_path / "MEMORY.md").read_bytes()
+        user_before = (tmp_path / "USER.md").read_bytes()
+        mem_version = store.committed_version("memory")
+        user_version = store.committed_version("user")
+
+        saves = []
+        original_save = store.save_to_disk
+
+        def fail_on_user(target):
+            saves.append(target)
+            if target == "user":
+                raise RuntimeError("disk full on user")
+            return original_save(target)
+
+        monkeypatch.setattr(store, "save_to_disk", fail_on_user)
+        with pytest.raises(RuntimeError, match="disk full on user"):
+            store.apply_batch([
+                {"action": "add", "target": "memory", "content": "Mem B"},
+                {"action": "add", "target": "user", "content": "User B"},
+            ])
+
+        assert saves == ["memory", "user"], "memory must be written before user fails"
+        assert store.memory_entries == ["Mem A"]
+        assert store.user_entries == ["User A"]
+        assert (tmp_path / "MEMORY.md").read_bytes() == mem_before
+        assert (tmp_path / "USER.md").read_bytes() == user_before
+        assert store.committed_version("memory") == mem_version
+        assert store.committed_version("user") == user_version
+
+    def test_second_target_failure_removes_newly_created_target_file(
+        self, store, tmp_path, monkeypatch
+    ):
+        # Only USER.md exists before the batch; MEMORY.md is created by the
+        # first write and must be removed again when the second target fails.
+        store.add("user", "User A")
+        assert not (tmp_path / "MEMORY.md").exists()
+        user_before = (tmp_path / "USER.md").read_bytes()
+        original_save = store.save_to_disk
+
+        def fail_on_user(target):
+            if target == "user":
+                raise RuntimeError("user write failed")
+            return original_save(target)
+
+        monkeypatch.setattr(store, "save_to_disk", fail_on_user)
+        with pytest.raises(RuntimeError, match="user write failed"):
+            store.apply_batch([
+                {"action": "add", "target": "memory", "content": "Mem B"},
+                {"action": "add", "target": "user", "content": "User B"},
+            ])
+
+        assert not (tmp_path / "MEMORY.md").exists()
+        assert (tmp_path / "USER.md").read_bytes() == user_before
+        assert store.memory_entries == []
+        assert store.user_entries == ["User A"]
+
+    def test_single_target_batch_failure_restores_memory_and_file(
+        self, store, tmp_path, monkeypatch
+    ):
+        store.add("memory", "Stable")
+        raw_before = (tmp_path / "MEMORY.md").read_bytes()
+        version = store.committed_version("memory")
+
+        def boom(_target):
+            raise RuntimeError("disk full")
+
+        monkeypatch.setattr(store, "save_to_disk", boom)
+        with pytest.raises(RuntimeError, match="disk full"):
+            store.apply_batch([
+                {"action": "add", "target": "memory", "content": "Never"},
+            ])
+
+        assert store.memory_entries == ["Stable"]
+        assert store.committed_version("memory") == version
+        assert (tmp_path / "MEMORY.md").read_bytes() == raw_before
+
+    def test_restore_failure_logs_warning_and_keeps_primary_error(
+        self, store, tmp_path, monkeypatch, caplog
+    ):
+        store.add("memory", "Mem A")
+        store.add("user", "User A")
+        user_before = (tmp_path / "USER.md").read_bytes()
+        original_save = store.save_to_disk
+
+        def fail_on_user(target):
+            if target == "user":
+                raise RuntimeError("primary user failure")
+            return original_save(target)
+
+        original_restore = store._restore_file_backup
+
+        def flaky_restore(target, backup):
+            if target == "memory":
+                raise OSError("restore denied")
+            return original_restore(target, backup)
+
+        monkeypatch.setattr(store, "save_to_disk", fail_on_user)
+        monkeypatch.setattr(store, "_restore_file_backup", flaky_restore)
+        with caplog.at_level("WARNING"):
+            with pytest.raises(RuntimeError, match="primary user failure"):
+                store.apply_batch([
+                    {"action": "add", "target": "memory", "content": "Mem B"},
+                    {"action": "add", "target": "user", "content": "User B"},
+                ])
+
+        assert any(
+            "Failed to restore memory file" in record.getMessage()
+            and "memory" in record.getMessage()
+            for record in caplog.records
+        )
+        # In-memory state and the other target's file still roll back.
+        assert store.memory_entries == ["Mem A"]
+        assert store.user_entries == ["User A"]
+        assert (tmp_path / "USER.md").read_bytes() == user_before

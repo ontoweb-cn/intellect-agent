@@ -16,6 +16,7 @@ import shlex
 import shutil
 import sqlite3
 import tempfile
+import threading
 import time
 from collections import OrderedDict
 from contextvars import copy_context
@@ -34,6 +35,90 @@ from gateway.session import SessionSource, build_session_key
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
+
+EXTERNAL_DRAIN_REFUSAL_MESSAGE = (
+    "⏳ Gateway is draining and is not accepting new turns right now. "
+    "In-flight work will finish; cancel the drain to resume."
+)
+# Commands that explicitly start new work. Inspection/approval/stop commands
+# remain dispatchable during a drain so an in-flight turn can finish cleanly.
+_EXTERNAL_DRAIN_BLOCKED_COMMANDS = frozenset(
+    {"queue", "steer", "background", "review", "retry"}
+)
+
+# Kanban subcommands that are purely observational and therefore remain
+# available during a drain (write/dispatch actions are refused).  Unknown
+# actions default to "write" (fail-safe).
+_KANBAN_READ_ONLY_ACTIONS = frozenset(
+    {
+        "list",
+        "ls",
+        "show",
+        "context",
+        "tail",
+        "stats",
+        "log",
+        "runs",
+        "assignees",
+        "diagnostics",
+        "diag",
+        "notify-list",
+        "watch",
+    }
+)
+_KANBAN_BOARDS_READ_ONLY_ACTIONS = frozenset({"list", "show"})
+
+
+def kanban_command_tokens(text: str) -> List[str]:
+    """Split a ``/kanban ...`` command string into argv-like tokens."""
+    raw = (text or "").strip()
+    if raw.startswith("/"):
+        raw = raw.lstrip("/")
+    if raw == "kanban" or raw.startswith("kanban "):
+        raw = raw[len("kanban"):].lstrip()
+    try:
+        return shlex.split(raw) if raw else []
+    except ValueError:
+        return raw.split() if raw else []
+
+
+def kanban_command_is_read_only(text: str) -> bool:
+    """True when a ``/kanban`` invocation only reads board/worker state.
+
+    Read-only actions (list/show/context/tail/stats/log/runs/assignees/
+    diagnostics/notify-list/watch, plus ``boards list|show`` and help) remain
+    available during drains.  Mutating/dispatching commands return False.
+    """
+    tokens = kanban_command_tokens(text)
+    if not tokens:
+        return True
+    if tokens[0] in {"help", "--help", "-h", "?"}:
+        return True
+    if "-h" in tokens or "--help" in tokens:
+        return True
+    action = None
+    index = -1
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--board":
+            i += 2
+            continue
+        if tok.startswith("--board=") or tok.startswith("-"):
+            i += 1
+            continue
+        action = tok
+        index = i
+        break
+    if action is None:
+        return True
+    if action == "boards":
+        for tok in tokens[index + 1:]:
+            if tok.startswith("-"):
+                continue
+            return tok in _KANBAN_BOARDS_READ_ONLY_ACTIONS
+        return True
+    return action in _KANBAN_READ_ONLY_ACTIONS
 
 
 def _expand_whatsapp_auth_aliases(identifier: str):
@@ -143,6 +228,380 @@ class GatewayInfrastructureHandlers:
         # to be lost during restart — queue them for the newly-spawned gateway
         # process to pick up.  "interrupt" mode drops them (current behaviour).
         return self._restart_requested and self._busy_input_mode in {"queue", "steer"}
+
+    # ── External drain control (control socket / marker, R-06) ─────────────
+
+    def _external_drain_refusal(self) -> str:
+        return EXTERNAL_DRAIN_REFUSAL_MESSAGE
+
+    def _is_external_drain_blocked_command(self, event) -> bool:
+        """True when *event* is a command that would start new work.
+
+        Only consulted while an external drain is active.  Control, approval
+        and stop commands are deliberately allowed so an in-flight turn
+        (including one blocked on approval) can complete or be stopped.
+        ``/kanban`` is action-aware: read-only subcommands remain available,
+        while create/assign/dispatch/complete/block/etc. are refused.
+        """
+        if not getattr(self, "_external_drain_active", False):
+            return False
+        try:
+            cmd = event.get_command()
+        except Exception:
+            cmd = None
+        if not cmd:
+            return False
+        try:
+            from intellect_cli.commands import resolve_command
+
+            resolved = resolve_command(cmd)
+        except Exception:
+            resolved = None
+        name = resolved.name if resolved is not None else str(cmd).strip().lower()
+        if name == "kanban":
+            try:
+                text = event.text or ""
+            except Exception:
+                text = ""
+            return not kanban_command_is_read_only(text)
+        return name in _EXTERNAL_DRAIN_BLOCKED_COMMANDS
+
+    def _get_external_drain_lock(self):
+        """Runner-wide RLock serialising drain state transitions.
+
+        Watcher reconciliation and control-socket on_change callbacks share this
+        lock; both re-read the marker while holding it, so a stale snapshot can
+        never overwrite a newer transition.
+        """
+        lock = getattr(self, "_external_drain_lock", None)
+        if lock is None:
+            lock = threading.RLock()
+            self._external_drain_lock = lock
+        return lock
+
+    def _external_drain_generation_value(self) -> int:
+        try:
+            return int(getattr(self, "_external_drain_generation", 0) or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    def _read_external_drain_marker_active(self) -> bool:
+        """Read the cross-process drain marker (overridable in tests)."""
+        from gateway.drain_control import drain_requested
+
+        return bool(drain_requested())
+
+    def _reconcile_external_drain_from_marker(self, active: Any = None) -> bool:
+        """Read marker + apply runner state atomically under the runner lock.
+
+        Used by both the background watcher and the control socket's
+        ``on_change`` callback.  Because the marker is re-read *inside* the
+        runner lock, two racing reconciliations cannot apply an older snapshot
+        after a newer transition.  The optional ``active`` argument (passed by
+        :class:`~gateway.drain_control.DrainControl`'s ``on_change``) is a hint
+        only and deliberately ignored: the marker is the source of truth.
+        """
+        with self._get_external_drain_lock():
+            try:
+                active = bool(self._read_external_drain_marker_active())
+            except Exception as exc:
+                # Fail-safe: an unreadable marker must hold/enter drain rather
+                # than silently re-accepting turns.
+                logger.warning(
+                    "External drain marker check failed (%s) — holding drain",
+                    exc,
+                )
+                active = True
+            self._apply_external_drain_state_locked(active)
+            return active
+
+    def _apply_external_drain_state_locked(self, active: bool) -> None:
+        if active:
+            self._enter_external_drain()
+        else:
+            self._exit_external_drain()
+
+    def _enter_external_drain(self) -> None:
+        """Begin reversible external drain: refuse NEW turns, keep process up."""
+        with self._get_external_drain_lock():
+            if getattr(self, "_external_drain_active", False):
+                return
+            self._external_drain_active = True
+            self._external_drain_generation = (
+                self._external_drain_generation_value() + 1
+            )
+            try:
+                active_count = self._running_agent_count()
+            except Exception:
+                active_count = len(getattr(self, "_running_agents", {}) or {})
+            logger.info(
+                "External drain ENGAGED — refusing new turns; "
+                "%d in-flight turn(s) will finish. Process stays up.",
+                active_count,
+            )
+            if getattr(self, "_running", False) and not getattr(self, "_draining", False):
+                self._update_runtime_status("draining")
+
+    def _exit_external_drain(self) -> None:
+        """Cancel reversible external drain; never resurrects a stopping gateway."""
+        with self._get_external_drain_lock():
+            if not getattr(self, "_external_drain_active", False):
+                return
+            self._external_drain_active = False
+            self._external_drain_generation = (
+                self._external_drain_generation_value() + 1
+            )
+            if getattr(self, "_draining", False) or not getattr(self, "_running", False):
+                logger.info(
+                    "External drain released while gateway is not serving — "
+                    "leaving runtime state unchanged."
+                )
+                return
+            logger.info(
+                "External drain RELEASED — re-accepting new turns; "
+                "gateway_state -> running."
+            )
+            self._update_runtime_status("running")
+
+    def _apply_external_drain_state(self, active: bool) -> None:
+        """Apply a drain flag under the runner lock (idempotent)."""
+        with self._get_external_drain_lock():
+            self._apply_external_drain_state_locked(bool(active))
+
+    # ── Background work tracking (/background, /review, R-06 hardening) ────
+
+    def _get_background_work_lock(self):
+        lock = getattr(self, "_background_work_lock", None)
+        if lock is None:
+            lock = threading.RLock()
+            self._background_work_lock = lock
+        return lock
+
+    def _ensure_background_work_handle(self, task_id: str) -> dict:
+        lock = self._get_background_work_lock()
+        with lock:
+            handles = getattr(self, "_background_work_handles", None)
+            if not isinstance(handles, dict):
+                handles = {}
+                self._background_work_handles = handles
+            handle = handles.get(task_id)
+            if handle is None:
+                handle = {
+                    "task_id": task_id,
+                    "task": None,
+                    "agent": None,
+                    "cancel_event": threading.Event(),
+                    "cancelled": False,
+                    "cancel_reason": None,
+                    "cancelled_notified": False,
+                    "submitted": False,
+                    "thread_started": False,
+                    "thread_finished": True,
+                    "kind": "background",
+                    "source": None,
+                    "adapter": None,
+                    "created_at": time.time(),
+                }
+                handles[task_id] = handle
+            return handle
+
+    def _prepare_background_work_handle(
+        self, task_id: str, *, kind: str, source: Any, adapter: Any
+    ) -> dict:
+        handle = self._ensure_background_work_handle(task_id)
+        with self._get_background_work_lock():
+            handle["kind"] = kind
+            handle["source"] = source
+            handle["adapter"] = adapter
+        return handle
+
+    def _begin_background_worker(self, task_id: str, handle: dict) -> None:
+        with self._get_background_work_lock():
+            handle["submitted"] = True
+            handle["thread_started"] = False
+            handle["thread_finished"] = False
+
+    def _mark_background_thread_started(
+        self, handle: dict
+    ) -> tuple[threading.Event, bool, Optional[str]]:
+        with self._get_background_work_lock():
+            handle["thread_started"] = True
+            handle["thread_finished"] = False
+            cancel_event = handle["cancel_event"]
+            cancelled = bool(handle.get("cancelled")) or cancel_event.is_set()
+            reason = handle.get("cancel_reason")
+            return cancel_event, cancelled, reason
+
+    def _bind_background_agent(self, handle: dict, agent: Any) -> None:
+        with self._get_background_work_lock():
+            handle["agent"] = agent
+
+    def _finish_background_worker(self, task_id: str, handle: dict) -> None:
+        with self._get_background_work_lock():
+            handle["agent"] = None
+            handle["thread_finished"] = True
+        self._maybe_finalize_background_handle(task_id, handle)
+
+    def _release_background_handle_if_unstarted(
+        self, task_id: str, handle: dict
+    ) -> None:
+        with self._get_background_work_lock():
+            if handle.get("thread_started"):
+                return
+            handle["thread_finished"] = True
+        self._maybe_finalize_background_handle(task_id, handle)
+
+    def _background_work_handle_active(self, handle: dict) -> bool:
+        task = handle.get("task")
+        task_active = False
+        if task is not None:
+            done = getattr(task, "done", None)
+            if callable(done):
+                try:
+                    task_active = not bool(done())
+                except Exception:
+                    task_active = False
+        worker_active = bool(handle.get("submitted")) and not bool(
+            handle.get("thread_finished", True)
+        )
+        return task_active or worker_active
+
+    def _active_background_work_handles(self) -> List[dict]:
+        handles = getattr(self, "_background_work_handles", None)
+        if not isinstance(handles, dict):
+            return []
+        with self._get_background_work_lock():
+            return [
+                handle
+                for handle in handles.values()
+                if self._background_work_handle_active(handle)
+            ]
+
+    def _has_active_background_work(self) -> bool:
+        return bool(
+            self._active_background_work_handles()
+            or self._active_background_work_tasks()
+        )
+
+    def _maybe_finalize_background_handle(
+        self, task_id: str, handle: Optional[dict] = None
+    ) -> None:
+        lock = self._get_background_work_lock()
+        with lock:
+            handles = getattr(self, "_background_work_handles", None)
+            if not isinstance(handles, dict):
+                return
+            if handle is None:
+                handle = handles.get(task_id)
+            if handle is None or handles.get(task_id) is not handle:
+                return
+            task = handle.get("task")
+            task_done = True
+            if task is not None:
+                done = getattr(task, "done", None)
+                if callable(done):
+                    try:
+                        task_done = bool(done())
+                    except Exception:
+                        task_done = False
+            worker_done = True
+            if handle.get("submitted"):
+                worker_done = bool(handle.get("thread_finished", True))
+            if task_done and worker_done:
+                handles.pop(task_id, None)
+
+    def _track_background_work_task(self, task_id: str, task: Any) -> None:
+        """Track a /background or /review task for drain/shutdown waiting.
+
+        ``_background_tasks`` is kept in sync for backwards compatibility
+        (GC safety, /agents listing, legacy cancellation sweep); the dedicated
+        map lets shutdown drain wait for background work without blocking on
+        long-lived watcher tasks.
+        """
+        try:
+            handle = self._ensure_background_work_handle(task_id)
+            with self._get_background_work_lock():
+                handle["task"] = task
+        except Exception:
+            logger.debug("background work handle registration failed")
+        tasks = getattr(self, "_background_work_tasks", None)
+        if not isinstance(tasks, dict):
+            tasks = {}
+            self._background_work_tasks = tasks
+        tasks[task_id] = task
+        background = getattr(self, "_background_tasks", None)
+        if not isinstance(background, set):
+            background = set()
+            self._background_tasks = background
+        background.add(task)
+
+        def _on_done(done_task, _task_id=task_id, _tasks=tasks, _runner=self):
+            if _tasks.get(_task_id) is done_task:
+                _tasks.pop(_task_id, None)
+            bg = getattr(self, "_background_tasks", None)
+            if isinstance(bg, set):
+                bg.discard(done_task)
+            finalize = getattr(_runner, "_maybe_finalize_background_handle", None)
+            if callable(finalize):
+                try:
+                    finalize(_task_id)
+                except Exception:
+                    pass
+
+        try:
+            task.add_done_callback(_on_done)
+        except Exception:
+            logger.debug("background work task done-callback registration failed")
+
+    def _active_background_work_tasks(self) -> List[Any]:
+        """Return tracked /background + /review tasks that are still running."""
+        tasks = getattr(self, "_background_work_tasks", None)
+        if isinstance(tasks, dict):
+            candidates = list(tasks.values())
+        elif isinstance(tasks, (set, list, tuple)):
+            candidates = list(tasks)
+        else:
+            candidates = []
+        active: List[Any] = []
+        for task in candidates:
+            if task is None:
+                continue
+            done = getattr(task, "done", None)
+            if not callable(done):
+                continue
+            try:
+                if not done():
+                    active.append(task)
+            except Exception:
+                continue
+        return active
+
+    def _background_work_count(self) -> int:
+        """Number of active background work tasks (status/drain observability)."""
+        handles = self._active_background_work_handles()
+        if handles:
+            return len(handles)
+        return len(self._active_background_work_tasks())
+
+    def _kanban_dispatcher_drain_blocked(self) -> bool:
+        """True when the embedded kanban dispatcher must skip new work.
+
+        Covers both reversible external drain and gateway shutdown draining,
+        and fails safe (blocked) if the marker check itself errors.
+        """
+        if getattr(self, "_draining", False) or getattr(
+            self, "_external_drain_active", False
+        ):
+            return True
+        try:
+            from gateway.drain_control import drain_requested
+
+            return bool(drain_requested())
+        except Exception as exc:
+            logger.warning(
+                "kanban dispatcher: drain check failed (%s) — skipping tick", exc
+            )
+            return True
 
     def _enqueue_fifo(self, session_key: str, queued_event: "MessageEvent", adapter: Any) -> None:
         """Append a /queue event to the FIFO chain for a session."""
@@ -555,19 +1014,25 @@ class GatewayInfrastructureHandlers:
             )
             return True
 
-        # --- Draining case (gateway restarting/stopping) ---
-        if self._draining:
+        # --- Draining case (gateway restarting/stopping OR external drain) ---
+        if self._draining or getattr(self, "_external_drain_active", False):
             adapter = self.adapters.get(event.source.platform)
             if not adapter:
                 return True
 
             reply_anchor = self._reply_anchor_for_event(event)
             thread_meta = self._thread_metadata_for_source(event.source, reply_anchor)
-            if self._queue_during_drain_enabled():
+            if self._draining and self._queue_during_drain_enabled():
                 self._queue_or_replace_pending_event(session_key, event)
                 message = f"⏳ Gateway {self._status_action_gerund()} — queued for the next turn after it comes back."
-            else:
+            elif self._draining:
                 message = f"⏳ Gateway is {self._status_action_gerund()} and is not accepting another turn right now."
+            else:
+                logger.info(
+                    "Refusing new turn for session %s — external drain active",
+                    session_key,
+                )
+                message = self._external_drain_refusal()
 
             await adapter._send_with_retry(
                 chat_id=event.source.chat_id,
@@ -2530,6 +2995,8 @@ class GatewayInfrastructureHandlers:
         logger.info(
             "kanban dispatcher: embedded in gateway (interval=%.1fs)", interval
         )
+        _drain_paused = False
+        _drain_pause_logged = False
         while self._running:
             try:
                 # Reap zombie children before per-board work so a board DB
@@ -2543,6 +3010,35 @@ class GatewayInfrastructureHandlers:
                     )
             except Exception:
                 logger.exception("kanban dispatcher: zombie reaper failed")
+
+            # External drain / shutdown draining: skip auto-decompose and new
+            # worker dispatch so the drain window stays quiet.  Already-running
+            # kanban workers are detached processes tracked by the board DB and
+            # are NOT interrupted here (zombie reaping above keeps running).
+            try:
+                _drain_paused = bool(self._kanban_dispatcher_drain_blocked())
+            except Exception as exc:
+                logger.debug("kanban dispatcher: drain gate error: %s", exc)
+                _drain_paused = True
+            if _drain_paused:
+                if not _drain_pause_logged:
+                    logger.info(
+                        "kanban dispatcher paused while drain is active "
+                        "(auto-decompose and new dispatch skipped)"
+                    )
+                    _drain_pause_logged = True
+            elif _drain_pause_logged:
+                logger.info("kanban dispatcher resumed after drain cleared")
+                _drain_pause_logged = False
+
+            if _drain_paused:
+                # Skip auto-decompose + dispatch + health telemetry entirely;
+                # fall through to the shutdown-friendly sleep below.
+                slept = 0.0
+                while slept < interval and self._running:
+                    await asyncio.sleep(min(1.0, interval - slept))
+                    slept += 1.0
+                continue
 
             try:
                 if auto_decompose_enabled:
@@ -4396,4 +4892,3 @@ class GatewayInfrastructureHandlers:
         """Return True if *agent_model* matches an active /model session override."""
         override = self._session_model_overrides.get(session_key)
         return override is not None and override.get("model") == agent_model
-

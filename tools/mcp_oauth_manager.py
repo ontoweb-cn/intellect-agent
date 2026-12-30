@@ -203,6 +203,8 @@ def _make_intellect_provider_class() -> Optional[type]:
             # The HTTP client must match the SDK's HTTP lib: the discovery
             # helpers return/consume httpx2 objects on mcp 2.x, httpx on 1.x.
             httpx = mcp_compat.http_lib()
+            from tools.mcp_oauth import redact_server_url
+
             from mcp.client.auth.utils import (
                 build_oauth_authorization_server_metadata_discovery_urls,
                 build_protected_resource_metadata_discovery_urls,
@@ -223,7 +225,9 @@ def _make_intellect_provider_class() -> Optional[type]:
                     except httpx.HTTPError as exc:
                         logger.debug(
                             "MCP OAuth '%s': PRM discovery to %s failed: %s",
-                            self._intellect_server_name, url, exc,
+                            self._intellect_server_name,
+                            redact_server_url(url),
+                            exc,
                         )
                         continue
                     prm = await handle_protected_resource_response(resp)
@@ -246,7 +250,9 @@ def _make_intellect_provider_class() -> Optional[type]:
                     except httpx.HTTPError as exc:
                         logger.debug(
                             "MCP OAuth '%s': ASM discovery to %s failed: %s",
-                            self._intellect_server_name, url, exc,
+                            self._intellect_server_name,
+                            redact_server_url(url),
+                            exc,
                         )
                         continue
                     ok, asm = await handle_auth_metadata_response(resp)
@@ -371,9 +377,13 @@ class MCPOAuthManager:
         with self._entries_lock:
             entry = self._entries.get(server_name)
             if entry is not None and entry.server_url != server_url:
+                from tools.mcp_oauth import redact_server_url
+
                 logger.info(
                     "MCP OAuth '%s': URL changed from %s to %s, discarding cache",
-                    server_name, entry.server_url, server_url,
+                    server_name,
+                    redact_server_url(entry.server_url),
+                    redact_server_url(server_url),
                 )
                 entry = None
 
@@ -413,19 +423,18 @@ class MCPOAuthManager:
         from tools.mcp_oauth import (
             intellectTokenStorage,
             _OAUTH_AVAILABLE,
+            _bind_provider_handlers,
             _build_client_metadata,
             _configure_callback_port,
             _is_interactive,
             _maybe_preregister_client,
-            _redirect_handler,
-            _wait_for_callback,
         )
 
         if not _OAUTH_AVAILABLE:
             return None
 
         cfg = dict(entry.oauth_config or {})
-        storage = intellectTokenStorage(server_name)
+        storage = intellectTokenStorage(server_name, server_url=entry.server_url)
 
         if not _is_interactive() and not storage.has_cached_tokens():
             logger.warning(
@@ -435,9 +444,13 @@ class MCPOAuthManager:
                 server_name,
             )
 
-        _configure_callback_port(cfg)
+        callback_port = _configure_callback_port(cfg)
         client_metadata = _build_client_metadata(cfg)
         _maybe_preregister_client(storage, cfg, client_metadata)
+        # Bind this provider's handlers to its own callback port so building a
+        # second OAuth server never hijacks the first server's callback wait
+        # (review P2-9 / issue #5344).
+        redirect_handler, callback_handler = _bind_provider_handlers(callback_port)
 
         return _intellect_PROVIDER_CLS(
             **mcp_compat.supported_kwargs(
@@ -447,8 +460,8 @@ class MCPOAuthManager:
                     "server_url": entry.server_url,
                     "client_metadata": client_metadata,
                     "storage": storage,
-                    "redirect_handler": _redirect_handler,
-                    "callback_handler": _wait_for_callback,
+                    "redirect_handler": redirect_handler,
+                    "callback_handler": callback_handler,
                     # mcp 1.x accepted a flow timeout here; 2.x dropped the
                     # parameter (the flow is bounded by callback_handler's own
                     # timeout), so supported_kwargs trims it on v2.
@@ -457,21 +470,37 @@ class MCPOAuthManager:
             )
         )
 
-    def remove(self, server_name: str) -> None:
+    def remove(
+        self,
+        server_name: str,
+        *,
+        expected_url: str | None = None,
+        other_server_names: tuple[str, ...] | list[str] | set[str] = (),
+    ) -> list:
         """Evict the provider from cache AND delete tokens from disk.
 
         Called by ``intellect mcp remove <name>`` and (indirectly) by
-        ``intellect mcp login <name>`` during forced re-auth.
+        ``intellect mcp login <name>`` during forced re-auth. Optional
+        ``expected_url``/``other_server_names`` enable the safe deletion mode
+        (see ``tools.mcp_oauth.remove_oauth_tokens``) used by catalog uninstall
+        and ``mcp remove`` so another server's credential files are not
+        deleted when sanitized filenames collide or bindings differ.
         """
         with self._entries_lock:
             self._entries.pop(server_name, None)
 
         from tools.mcp_oauth import remove_oauth_tokens
-        remove_oauth_tokens(server_name)
-        logger.info(
-            "MCP OAuth '%s': evicted from cache and removed from disk",
+        removed = remove_oauth_tokens(
             server_name,
+            expected_url=expected_url,
+            other_server_names=other_server_names,
         )
+        logger.info(
+            "MCP OAuth '%s': evicted from cache; removed %d credential file(s)",
+            server_name,
+            len(removed),
+        )
+        return removed
 
     # -- Disk watch ----------------------------------------------------------
 

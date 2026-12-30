@@ -1,0 +1,4 @@
+{"ts": "2026-12-30T05:11:50.834327+00:00", "tag": "gateway.start", "pid": 67269, "python": "3.12.13", "platform": "darwin", "replace": true, "argv": ["/Users/simon/workspace/intellect-agent/intellect_cli/main.py", "gateway", "run", "--replace"], "stdin_is_tty": false, "absorb_windows_console_controls": false}
+{"ts": "2026-12-30T05:11:52.310771+00:00", "tag": "asyncio.run.returned", "pid": 67269, "python": "3.12.13", "platform": "darwin", "success": false}
+{"ts": "2026-12-30T05:11:52.310983+00:00", "tag": "gateway.exit_nonzero", "pid": 67269, "python": "3.12.13", "platform": "darwin"}
+{"ts": "2026-12-30T05:11:52.312776+00:00", "tag": "atexit.hook", "pid": 67269, "python": "3.12.13", "platform": "darwin", "sys_exc": "(None, None, None)"}

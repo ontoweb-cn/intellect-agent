@@ -1,0 +1,20 @@
+import fs from 'node:fs';
+const OUT = '/Users/simon/workspace/intellect-agent/tests/e2e-tests/results/webui-session-pagination';
+const targets = await (await fetch('http://127.0.0.1:9225/json/list')).json();
+const page = targets.find(t => t.type === 'page');
+const ws = new WebSocket(page.webSocketDebuggerUrl);
+let id=0; const pend=new Map();
+ws.addEventListener('message',ev=>{const m=JSON.parse(ev.data); if(m.id&&pend.has(m.id)){const p=pend.get(m.id);pend.delete(m.id);m.error?p.reject(new Error(JSON.stringify(m.error))):p.resolve(m.result);}});
+await new Promise((res,rej)=>{ws.addEventListener('open',res,{once:true});ws.addEventListener('error',rej,{once:true});});
+const send=(method,params={})=>new Promise((resolve,reject)=>{const i=++id;pend.set(i,{resolve,reject});ws.send(JSON.stringify({id:i,method,params}));});
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function ev(expr){const r=await send('Runtime.evaluate',{expression:expr,awaitPromise:true,returnByValue:true}); if(r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails)); return r.result.value;}
+const t0=Date.now();
+while(Date.now()-t0<6000 && await ev("document.getElementById('toast').classList.contains('show')")) await sleep(150);
+await ev("(()=>{const el=document.querySelector('#sessionList .session-item[data-sid=\"e2e000000054\"]'); if(el&&el.scrollIntoView) el.scrollIntoView({block:'end'}); return true;})()");
+await sleep(300);
+const state=await ev("({items:document.querySelectorAll('#sessionList .session-item').length, unique:new Set([...document.querySelectorAll('#sessionList .session-item')].map(e=>e.dataset.sid)).size, more:!!document.getElementById('sessionLoadMoreBtn'), toastShown:document.getElementById('toast').classList.contains('show')})");
+const shot=await send('Page.captureScreenshot',{format:'png',fromSurface:true});
+fs.writeFileSync(`${OUT}/02-after-load-more.png`, Buffer.from(shot.data,'base64'));
+console.log(JSON.stringify(state));
+ws.close();

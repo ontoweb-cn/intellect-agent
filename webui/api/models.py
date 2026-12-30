@@ -2331,6 +2331,15 @@ def _state_messages_via_session_db(
                     msg[col] = value
                 if msg.get("role") == "tool" and msg.get("tool_name") and not msg.get("name"):
                     msg["name"] = msg["tool_name"]
+                # R-07: preserve the persisted row identity so WebUI API
+                # responses can expose a stable ``message_uid`` for state.db
+                # rows (including rows stitched across compression chains).
+                row_uid = row.get("message_uid")
+                if row_uid in (None, ""):
+                    row_id = row.get("id")
+                    row_uid = str(row_id) if row_id is not None else None
+                if row_uid not in (None, ""):
+                    msg["message_uid"] = str(row_uid)
                 msgs.append(msg)
         return msgs
     except Exception:

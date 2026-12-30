@@ -1,0 +1,522 @@
+{
+  "initial": {
+    "items": 50,
+    "uniqueIds": 50,
+    "more": true,
+    "moreText": "Load more",
+    "moreDisabled": false,
+    "hasMore": true,
+    "loadedLimit": 50,
+    "hasCursor": true,
+    "counts": {
+      "webui": 55,
+      "cli": 0,
+      "archived": 0,
+      "unassigned": 55
+    },
+    "total": 55,
+    "search": "",
+    "activeSid": null,
+    "activeRow": false,
+    "focusRow": false,
+    "projectChips": [
+      "All",
+      "Unassigned"
+    ],
+    "locale": "en",
+    "toast": {
+      "show": false,
+      "message": ""
+    }
+  },
+  "initialReqs": [
+    {
+      "source_kind": "webui",
+      "include_archived": "0",
+      "limit": "50"
+    },
+    {
+      "source_kind": "webui",
+      "include_archived": "0",
+      "limit": "50"
+    }
+  ],
+  "zhStrings": {
+    "more": "加载更多",
+    "loading": "加载中…",
+    "failed": "加载更多会话失败：boom"
+  },
+  "zhInitial": {
+    "items": 50,
+    "uniqueIds": 50,
+    "more": true,
+    "moreText": "加载更多",
+    "moreDisabled": false,
+    "hasMore": true,
+    "loadedLimit": 50,
+    "hasCursor": true,
+    "counts": {
+      "webui": 55,
+      "cli": 0,
+      "archived": 0,
+      "unassigned": 55
+    },
+    "total": 55,
+    "search": "",
+    "activeSid": null,
+    "activeRow": false,
+    "focusRow": false,
+    "projectChips": [
+      "All",
+      "Unassigned"
+    ],
+    "locale": "zh",
+    "toast": {
+      "show": false,
+      "message": ""
+    }
+  },
+  "failedRequest": {
+    "source_kind": "webui",
+    "include_archived": "0",
+    "limit": "50",
+    "cursor": "eyJpZCI6ImUyZTAwMDAwMDA0OSIsImsiOiJ3ZWJ1aV9zZXNzaW9ucyIsInNjb3BlIjoie1wiYWN0aXZlX3Byb2ZpbGVcIjpcImRlZmF1bHRcIixcImFsbF9wcm9maWxlc1wiOmZhbHNlLFwiaW5jbHVkZV9hcmNoaXZlZFwiOmZhbHNlLFwicHJvamVjdF9pZFwiOm51bGwsXCJxXCI6XCJcIixcInNob3dfY2xpX3Nlc3Npb25zXCI6ZmFsc2UsXCJzb3VyY2Vfa2luZFwiOlwid2VidWlcIn0iLCJzb3J0IjoxNzg5OTk3MDYxLjAsInYiOjF9"
+  },
+  "failedUrlCount": 3,
+  "loadingState": {
+    "items": 50,
+    "uniqueIds": 50,
+    "more": true,
+    "moreText": "加载中…",
+    "moreDisabled": true,
+    "hasMore": true,
+    "loadedLimit": 50,
+    "hasCursor": true,
+    "counts": {
+      "webui": 55,
+      "cli": 0,
+      "archived": 0,
+      "unassigned": 55
+    },
+    "total": 55,
+    "search": "",
+    "activeSid": null,
+    "activeRow": false,
+    "focusRow": false,
+    "projectChips": [
+      "All",
+      "Unassigned"
+    ],
+    "locale": "zh",
+    "toast": {
+      "show": false,
+      "message": ""
+    }
+  },
+  "failureState": {
+    "items": 50,
+    "uniqueIds": 50,
+    "more": true,
+    "moreText": "加载更多",
+    "moreDisabled": false,
+    "hasMore": true,
+    "loadedLimit": 50,
+    "hasCursor": true,
+    "counts": {
+      "webui": 55,
+      "cli": 0,
+      "archived": 0,
+      "unassigned": 55
+    },
+    "total": 55,
+    "search": "",
+    "activeSid": null,
+    "activeRow": false,
+    "focusRow": false,
+    "projectChips": [
+      "All",
+      "Unassigned"
+    ],
+    "locale": "zh",
+    "toast": {
+      "show": true,
+      "message": "加载更多会话失败：Failed to fetch"
+    }
+  },
+  "afterRetry": {
+    "items": 55,
+    "uniqueIds": 55,
+    "more": false,
+    "moreText": null,
+    "moreDisabled": false,
+    "hasMore": false,
+    "loadedLimit": 100,
+    "hasCursor": false,
+    "counts": {
+      "webui": 55,
+      "cli": 0,
+      "archived": 0,
+      "unassigned": 55
+    },
+    "total": 55,
+    "search": "",
+    "activeSid": null,
+    "activeRow": false,
+    "focusRow": true,
+    "projectChips": [
+      "All",
+      "Unassigned"
+    ],
+    "locale": "zh",
+    "toast": {
+      "show": true,
+      "message": "加载更多会话失败：Failed to fetch"
+    }
+  },
+  "retryReqs": [
+    {
+      "source_kind": "webui",
+      "include_archived": "0",
+      "limit": "50",
+      "cursor": "eyJpZCI6ImUyZTAwMDAwMDA0OSIsImsiOiJ3ZWJ1aV9zZXNzaW9ucyIsInNjb3BlIjoie1wiYWN0aXZlX3Byb2ZpbGVcIjpcImRlZmF1bHRcIixcImFsbF9wcm9maWxlc1wiOmZhbHNlLFwiaW5jbHVkZV9hcmNoaXZlZFwiOmZhbHNlLFwicHJvamVjdF9pZFwiOm51bGwsXCJxXCI6XCJcIixcInNob3dfY2xpX3Nlc3Npb25zXCI6ZmFsc2UsXCJzb3VyY2Vfa2luZFwiOlwid2VidWlcIn0iLCJzb3J0IjoxNzg5OTk3MDYxLjAsInYiOjF9"
+    }
+  ],
+  "afterSseRefresh": {
+    "items": 55,
+    "uniqueIds": 55,
+    "more": false,
+    "moreText": null,
+    "moreDisabled": false,
+    "hasMore": false,
+    "loadedLimit": 100,
+    "hasCursor": false,
+    "counts": {
+      "webui": 55,
+      "cli": 0,
+      "archived": 0,
+      "unassigned": 55
+    },
+    "total": 55,
+    "search": "",
+    "activeSid": null,
+    "activeRow": false,
+    "focusRow": true,
+    "projectChips": [
+      "All",
+      "Unassigned"
+    ],
+    "locale": "zh",
+    "toast": {
+      "show": true,
+      "message": "加载更多会话失败：Failed to fetch"
+    }
+  },
+  "sseReqs": [
+    {
+      "source_kind": "webui",
+      "include_archived": "0",
+      "limit": "100"
+    }
+  ],
+  "afterPoll": {
+    "items": 55,
+    "uniqueIds": 55,
+    "more": false,
+    "moreText": null,
+    "moreDisabled": false,
+    "hasMore": false,
+    "loadedLimit": 100,
+    "hasCursor": false,
+    "counts": {
+      "webui": 55,
+      "cli": 0,
+      "archived": 0,
+      "unassigned": 55
+    },
+    "total": 55,
+    "search": "",
+    "activeSid": null,
+    "activeRow": false,
+    "focusRow": true,
+    "projectChips": [
+      "All",
+      "Unassigned"
+    ],
+    "locale": "zh",
+    "toast": {
+      "show": true,
+      "message": "加载更多会话失败：Failed to fetch"
+    }
+  },
+  "pollReqs": [
+    {
+      "source_kind": "webui",
+      "include_archived": "0",
+      "limit": "100"
+    }
+  ],
+  "afterProjectFilter": {
+    "items": 50,
+    "uniqueIds": 50,
+    "more": true,
+    "moreText": "加载更多",
+    "moreDisabled": false,
+    "hasMore": true,
+    "loadedLimit": 50,
+    "hasCursor": true,
+    "counts": {
+      "webui": 55,
+      "cli": 0,
+      "archived": 0,
+      "unassigned": 55
+    },
+    "total": 55,
+    "search": "",
+    "activeSid": null,
+    "activeRow": false,
+    "focusRow": false,
+    "projectChips": [
+      "All",
+      "Unassigned"
+    ],
+    "locale": "zh",
+    "toast": {
+      "show": true,
+      "message": "加载更多会话失败：Failed to fetch"
+    }
+  },
+  "projectFilterReqs": [
+    {
+      "source_kind": "webui",
+      "project_id": "__none__",
+      "include_archived": "0",
+      "limit": "50"
+    }
+  ],
+  "afterAllFilter": {
+    "items": 50,
+    "uniqueIds": 50,
+    "more": true,
+    "moreText": "加载更多",
+    "moreDisabled": false,
+    "hasMore": true,
+    "loadedLimit": 50,
+    "hasCursor": true,
+    "counts": {
+      "webui": 55,
+      "cli": 0,
+      "archived": 0,
+      "unassigned": 55
+    },
+    "total": 55,
+    "search": "",
+    "activeSid": null,
+    "activeRow": false,
+    "focusRow": false,
+    "projectChips": [
+      "All",
+      "Unassigned"
+    ],
+    "locale": "zh",
+    "toast": {
+      "show": true,
+      "message": "加载更多会话失败：Failed to fetch"
+    }
+  },
+  "allFilterReqs": [
+    {
+      "source_kind": "webui",
+      "include_archived": "0",
+      "limit": "50"
+    }
+  ],
+  "searchZh": {
+    "items": 10,
+    "uniqueIds": 10,
+    "more": false,
+    "moreText": null,
+    "moreDisabled": false,
+    "hasMore": false,
+    "loadedLimit": 50,
+    "hasCursor": false,
+    "counts": {
+      "webui": 10,
+      "cli": 0,
+      "archived": 0,
+      "unassigned": 10
+    },
+    "total": 10,
+    "search": "E2E Session 0",
+    "activeSid": null,
+    "activeRow": false,
+    "focusRow": false,
+    "projectChips": [
+      "All",
+      "Unassigned"
+    ],
+    "locale": "zh",
+    "toast": {
+      "show": true,
+      "message": "加载更多会话失败：Failed to fetch"
+    }
+  },
+  "searchReqs": [
+    {
+      "source_kind": "webui",
+      "include_archived": "0",
+      "q": "E2E Session 0"
+    }
+  ],
+  "searchCleared": {
+    "items": 50,
+    "uniqueIds": 50,
+    "more": true,
+    "moreText": "加载更多",
+    "moreDisabled": false,
+    "hasMore": true,
+    "loadedLimit": 50,
+    "hasCursor": true,
+    "counts": {
+      "webui": 55,
+      "cli": 0,
+      "archived": 0,
+      "unassigned": 55
+    },
+    "total": 55,
+    "search": "",
+    "activeSid": null,
+    "activeRow": false,
+    "focusRow": false,
+    "projectChips": [
+      "All",
+      "Unassigned"
+    ],
+    "locale": "zh",
+    "toast": {
+      "show": true,
+      "message": "加载更多会话失败：Failed to fetch"
+    }
+  },
+  "clearedReqs": [
+    {
+      "source_kind": "webui",
+      "include_archived": "0",
+      "limit": "50"
+    }
+  ],
+  "freshForFocus": {
+    "items": 50,
+    "uniqueIds": 50,
+    "more": true,
+    "moreText": "Load more",
+    "moreDisabled": false,
+    "hasMore": true,
+    "loadedLimit": 50,
+    "hasCursor": true,
+    "counts": {
+      "webui": 55,
+      "cli": 0,
+      "archived": 0,
+      "unassigned": 55
+    },
+    "total": 55,
+    "search": "",
+    "activeSid": null,
+    "activeRow": false,
+    "focusRow": false,
+    "projectChips": [
+      "All",
+      "Unassigned"
+    ],
+    "locale": "en",
+    "toast": {
+      "show": false,
+      "message": ""
+    }
+  },
+  "focusState": {
+    "items": 51,
+    "uniqueIds": 51,
+    "more": true,
+    "moreText": "Load more",
+    "moreDisabled": false,
+    "hasMore": true,
+    "loadedLimit": 50,
+    "hasCursor": true,
+    "counts": {
+      "webui": 55,
+      "cli": 0,
+      "archived": 0,
+      "unassigned": 55
+    },
+    "total": 55,
+    "search": "",
+    "activeSid": "e2e000000054",
+    "activeRow": true,
+    "focusRow": true,
+    "projectChips": [
+      "All",
+      "Unassigned"
+    ],
+    "locale": "en",
+    "toast": {
+      "show": false,
+      "message": ""
+    }
+  },
+  "focusReqs": [
+    {
+      "source_kind": "webui",
+      "include_archived": "0",
+      "focus_session_id": "e2e000000054",
+      "limit": "50"
+    }
+  ],
+  "focusAfterMore": {
+    "items": 55,
+    "uniqueIds": 55,
+    "more": false,
+    "moreText": null,
+    "moreDisabled": false,
+    "hasMore": false,
+    "loadedLimit": 100,
+    "hasCursor": false,
+    "counts": {
+      "webui": 55,
+      "cli": 0,
+      "archived": 0,
+      "unassigned": 55
+    },
+    "total": 55,
+    "search": "",
+    "activeSid": "e2e000000054",
+    "activeRow": true,
+    "focusRow": true,
+    "projectChips": [
+      "All",
+      "Unassigned"
+    ],
+    "locale": "en",
+    "toast": {
+      "show": false,
+      "message": ""
+    }
+  },
+  "focusMoreReqs": [
+    {
+      "source_kind": "webui",
+      "include_archived": "0",
+      "focus_session_id": "e2e000000054",
+      "limit": "50",
+      "cursor": "eyJpZCI6ImUyZTAwMDAwMDA0OSIsImsiOiJ3ZWJ1aV9zZXNzaW9ucyIsInNjb3BlIjoie1wiYWN0aXZlX3Byb2ZpbGVcIjpcImRlZmF1bHRcIixcImFsbF9wcm9maWxlc1wiOmZhbHNlLFwiaW5jbHVkZV9hcmNoaXZlZFwiOmZhbHNlLFwicHJvamVjdF9pZFwiOm51bGwsXCJxXCI6XCJcIixcInNob3dfY2xpX3Nlc3Npb25zXCI6ZmFsc2UsXCJzb3VyY2Vfa2luZFwiOlwid2VidWlcIn0iLCJzb3J0IjoxNzg5OTk3MDYxLjAsInYiOjF9"
+    }
+  ],
+  "screenshots": [
+    "/Users/simon/workspace/intellect-agent/tests/e2e-tests/results/webui-session-pagination/01-initial-page.png",
+    "/Users/simon/workspace/intellect-agent/tests/e2e-tests/results/webui-session-pagination/02-after-load-more.png",
+    "/Users/simon/workspace/intellect-agent/tests/e2e-tests/results/webui-session-pagination/04-zh-loading.png",
+    "/Users/simon/workspace/intellect-agent/tests/e2e-tests/results/webui-session-pagination/05-zh-failure-toast.png",
+    "/Users/simon/workspace/intellect-agent/tests/e2e-tests/results/webui-session-pagination/06-active-session-focus.png",
+    "/Users/simon/workspace/intellect-agent/tests/e2e-tests/results/webui-session-pagination/07-search-filter-zh.png"
+  ]
+}

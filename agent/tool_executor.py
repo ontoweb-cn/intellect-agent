@@ -19,6 +19,7 @@ import os
 import random
 import threading
 import time
+from functools import wraps
 from typing import Optional
 
 from agent.display import (
@@ -37,6 +38,14 @@ from agent.tool_dispatch_helpers import (
     make_tool_result_message,
 )
 from agent.safe_print import safe_print
+from agent.tool_attempts import (
+    ToolAttemptWriteError,
+    finish_tool_attempt,
+    format_attempt_write_failure,
+    managed_tool_attempt_call,
+    start_tool_attempt,
+    tool_attempt_context,
+)
 from tools.terminal_tool import (
     get_active_env,
 )
@@ -164,6 +173,88 @@ def _tool_search_scoped_names(agent) -> frozenset:
     return names
 
 
+# Agent-loop tools dispatched by the executor itself (or by
+# ``agent_runtime_helpers._invoke_tool_body``) rather than the registry.
+_AGENT_HANDLED_TOOL_NAMES = frozenset({
+    "todo",
+    "session_search",
+    "memory",
+    "message_agent",
+    "clarify",
+    "delegate_task",
+})
+
+
+def _is_attempt_recordable_tool_call(agent, function_name: str) -> bool:
+    """Whether a top-level call is dispatchable enough to record an attempt.
+
+    R-04 records attempts only for calls that can actually reach a handler.
+    Unknown tool names and malformed Tool Search ``tool_call`` payloads are
+    rejected by the dispatcher without running anything, so they must not
+    leave a finished/error attempt row (manual: validation failure -> record
+    nothing).  This predicate only suppresses attempt recording; the actual
+    dispatch path and its error result are left untouched.
+    """
+    if not isinstance(function_name, str) or not function_name:
+        return False
+    try:
+        from tools import tool_search as _ts
+    except Exception:
+        _ts = None
+    if _ts is not None:
+        if function_name == _ts.TOOL_CALL_NAME:
+            # Valid tool_call bridges are unwrapped before this check; if the
+            # bridge name is still present, resolution/validation failed.
+            return False
+        if function_name in (_ts.TOOL_SEARCH_NAME, _ts.TOOL_DESCRIBE_NAME):
+            return True
+    if function_name in _AGENT_HANDLED_TOOL_NAMES:
+        return True
+    try:
+        valid_names = getattr(agent, "valid_tool_names", None)
+        if valid_names and function_name in valid_names:
+            return True
+    except Exception:
+        logger.debug('non-critical operation failed', exc_info=True)
+    try:
+        from tools.registry import registry
+        if registry.get_entry(function_name) is not None:
+            return True
+    except Exception:
+        logger.debug('non-critical operation failed', exc_info=True)
+    try:
+        context_names = getattr(agent, "_context_engine_tool_names", None)
+        if context_names and function_name in context_names:
+            return True
+    except Exception:
+        logger.debug('non-critical operation failed', exc_info=True)
+    for manager_attr in ("_rag_manager", "_memory_manager"):
+        try:
+            manager = getattr(agent, manager_attr, None)
+            if manager is not None and manager.has_tool(function_name):
+                return True
+        except Exception:
+            logger.debug('non-critical operation failed', exc_info=True)
+    return False
+
+
+def _activate_tool_attempt_context(func):
+    """Run an executor call inside the R-04 attempt ContextVar scope.
+
+    This makes the active agent/session available to direct
+    ``handle_function_call`` calls made by handlers (or execute_code RPC
+    threads via ``propagate_context_to_thread``) while keeping the single
+    ``execute_tool_calls_*`` entry point unchanged.
+    """
+    @wraps(func)
+    def _wrapper(agent, *args, **kwargs):
+        with tool_attempt_context(agent):
+            return func(agent, *args, **kwargs)
+
+    return _wrapper
+
+
+@_activate_tool_attempt_context
 def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effective_task_id: str, api_call_count: int = 0) -> None:
     """Execute multiple tool calls concurrently using a thread pool.
 
@@ -186,14 +277,10 @@ def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effe
 
     # ── Parse args + pre-execution bookkeeping ───────────────────────
     parsed_calls = []  # list of (tool_call, function_name, function_args)
+    _attempt_ids: list = []
+    _attempt_failed_indices: set = set()
     for tool_call in tool_calls:
         function_name = tool_call.function.name
-
-        # Reset nudge counters
-        if function_name == "memory":
-            agent._turns_since_memory = 0
-        elif function_name == "skill_manage":
-            agent._iters_since_skill = 0
 
         try:
             function_args = json.loads(tool_call.function.arguments)
@@ -270,31 +357,65 @@ def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effe
                     block_result = agent._guardrail_block_result(guardrail_decision)
                     blocked_by_guardrail = True
 
-        # ── Checkpoint preflight (only for tools that will execute) ──
-        if block_result is None:
-            # Checkpoint for file-mutating tools
-            if function_name in {"write_file", "patch"} and agent._checkpoint_mgr.enabled:
-                try:
-                    file_path = function_args.get("path", "")
-                    if file_path:
-                        work_dir = agent._checkpoint_mgr.get_working_dir_for_path(file_path)
-                        agent._checkpoint_mgr.ensure_checkpoint(work_dir, f"before {function_name}")
-                except Exception:
-                    logger.debug('non-critical operation failed', exc_info=True)
+        # ── Attempt recording (BEFORE checkpoint / callbacks) ────────
+        # R-04 fail-closed: for a persistent session the attempt row must be
+        # durable before any checkpoint or callback side effect.  A write
+        # failure turns the call into a not-started error block_result, so it
+        # is excluded from checkpoint preflight, callbacks and worker
+        # submission below.  Calls that cannot pass validation (unknown tool
+        # names, malformed Tool Search bridge payloads) are not recorded at
+        # all; they still dispatch and return the dispatcher's error below.
+        tool_attempt_id = None
+        if block_result is None and _is_attempt_recordable_tool_call(agent, function_name):
+            try:
+                tool_attempt_id = start_tool_attempt(
+                    agent, getattr(tool_call, "id", None), function_name
+                )
+            except ToolAttemptWriteError:
+                _attempt_failed_indices.add(len(parsed_calls))
+                block_result = format_attempt_write_failure(function_name)
+                logger.warning(
+                    "tool %s not started: attempt record failed",
+                    function_name,
+                )
 
-            # Checkpoint before destructive terminal commands
-            if function_name == "terminal" and agent._checkpoint_mgr.enabled:
-                try:
-                    cmd = function_args.get("command", "")
-                    if _is_destructive_command(cmd):
-                        cwd = function_args.get("workdir") or os.getenv("TERMINAL_CWD", os.getcwd())
-                        agent._checkpoint_mgr.ensure_checkpoint(
-                            cwd, f"before terminal: {cmd[:60]}"
-                        )
-                except Exception:
-                    logger.debug('non-critical operation failed', exc_info=True)
+        # Reset nudge counters only when the call will actually execute.
+        if block_result is None:
+            if function_name == "memory":
+                agent._turns_since_memory = 0
+            elif function_name == "skill_manage":
+                agent._iters_since_skill = 0
 
         parsed_calls.append((tool_call, function_name, function_args, block_result, blocked_by_guardrail))
+        _attempt_ids.append(tool_attempt_id)
+
+    # ── Checkpoint preflight (after attempts, before callbacks) ──────
+    # Recording attempts for the whole batch first guarantees every attempt
+    # row is durable before any checkpoint snapshot or callback runs.
+    for _tc, function_name, function_args, block_result, _blocked_guardrail in parsed_calls:
+        if block_result is not None:
+            continue
+        # Checkpoint for file-mutating tools
+        if function_name in {"write_file", "patch"} and agent._checkpoint_mgr.enabled:
+            try:
+                file_path = function_args.get("path", "")
+                if file_path:
+                    work_dir = agent._checkpoint_mgr.get_working_dir_for_path(file_path)
+                    agent._checkpoint_mgr.ensure_checkpoint(work_dir, f"before {function_name}")
+            except Exception:
+                logger.debug('non-critical operation failed', exc_info=True)
+
+        # Checkpoint before destructive terminal commands
+        if function_name == "terminal" and agent._checkpoint_mgr.enabled:
+            try:
+                cmd = function_args.get("command", "")
+                if _is_destructive_command(cmd):
+                    cwd = function_args.get("workdir") or os.getenv("TERMINAL_CWD", os.getcwd())
+                    agent._checkpoint_mgr.ensure_checkpoint(
+                        cwd, f"before terminal: {cmd[:60]}"
+                    )
+            except Exception:
+                logger.debug('non-critical operation failed', exc_info=True)
 
     # ── Logging / callbacks ──────────────────────────────────────────
     tool_names_str = ", ".join(name for _, name, _, _, _ in parsed_calls)
@@ -330,10 +451,49 @@ def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effe
 
     # ── Concurrent execution ─────────────────────────────────────────
     # Each slot holds (function_name, function_args, function_result, duration, error_flag, blocked_flag)
+    # Invariant: blocked calls (plugin / guardrail / Tool Search scope or
+    # probe) and attempt-write failures keep ``block_result`` set and are
+    # never submitted to ``_run_tool`` below.  Attempts for runnable calls
+    # were already recorded in the parse loop above.
     results = [None] * num_tools
     for i, (tc, name, args, block_result, blocked_by_guardrail) in enumerate(parsed_calls):
         if block_result is not None:
             results[i] = (name, args, block_result, 0.0, True, True)
+
+    runnable_calls = [
+        (i, tc, name, args, _attempt_ids[i])
+        for i, (tc, name, args, block_result, blocked_by_guardrail) in enumerate(parsed_calls)
+        if block_result is None
+    ]
+    runnable_names = [name for _, _, name, _, _ in runnable_calls]
+
+    # Maps a submitted future to (call index, attempt id) so a future that is
+    # cancelled before it ever starts can close its attempt as not_started.
+    future_attempts = {}
+
+    def _try_cancel_runnable_future(future):
+        """Cancel a queued future and close its attempt as not_started.
+
+        Only a future whose ``cancel()`` returns True is known to have never
+        executed ``_run_tool``.  Its attempt row is finished with
+        ``outcome='not_started'`` and committed immediately — it cannot have
+        had side effects, so it must not be reported as possibly-started on
+        resume.  Running futures keep the conservative two-phase semantics
+        (``cancel()`` returns False; their handler still finishes the row).
+        """
+        if not future.cancel():
+            return False
+        info = future_attempts.get(future)
+        if info is not None:
+            _index, attempt_id = info
+            if attempt_id:
+                finish_tool_attempt(
+                    agent,
+                    attempt_id,
+                    outcome="not_started",
+                    committed=True,
+                )
+        return True
 
     # Set when the G-02 batch deadline fires mid-batch — post-processing
     # uses it to report abandoned tools with an explicit deadline message
@@ -341,11 +501,20 @@ def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effe
     _batch_deadline_fired = False
 
     # Touch activity before launching workers so the gateway knows
-    # we're executing tools (not stuck).
-    agent._current_tool = tool_names_str
-    agent._touch_activity(f"executing {num_tools} tools concurrently: {tool_names_str}")
+    # we're executing tools (not stuck).  Attempt-write failures never set
+    # activity or _current_tool.  Keep the legacy all-policy-blocked batch
+    # activity unchanged.
+    if runnable_names:
+        _active_names_str = ", ".join(runnable_names)
+        agent._current_tool = _active_names_str
+        agent._touch_activity(
+            f"executing {len(runnable_calls)} tools concurrently: {_active_names_str}"
+        )
+    elif parsed_calls and not _attempt_failed_indices:
+        agent._current_tool = tool_names_str
+        agent._touch_activity(f"executing {num_tools} tools concurrently: {tool_names_str}")
 
-    def _run_tool(index, tool_call, function_name, function_args):
+    def _run_tool(index, tool_call, function_name, function_args, tool_attempt_id):
         """Worker function executed in a thread."""
         # Register this worker tid so the agent can fan out an interrupt
         # to it — see AIAgent.interrupt().  Must happen first thing, and
@@ -375,6 +544,7 @@ def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effe
         # ContextVars are propagated by propagate_context_to_thread() at the
         # submit site below (GHSA-qg5c-hvr5-hjgr, #13617).
         start = time.time()
+        _attempt_outcome = "error"
         try:
             try:
                 result = agent._invoke_tool(
@@ -390,6 +560,7 @@ def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effe
                 logger.error("_invoke_tool raised for %s: %s", function_name, tool_error, exc_info=True)
             duration = time.time() - start
             is_error, _ = _detect_tool_failure(function_name, result)
+            _attempt_outcome = "error" if is_error else "success"
             if is_error:
                 logger.info("tool %s failed (%.2fs): %s", function_name, duration, result[:200])
             else:
@@ -408,32 +579,38 @@ def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effe
                 _ra()._set_interrupt(False, _worker_tid)
             except Exception:
                 pass  # intentionally silent — cleanup/teardown path
+            # Only finish when the worker actually produced a result.  If a
+            # BaseException escaped ``_invoke_tool`` (or any step before the
+            # result slot was written), the handler may have crashed mid-run;
+            # leave the row ``started`` so resume recovery keeps reporting an
+            # unknown outcome instead of committing a synthetic error result.
+            if results[index] is not None:
+                finish_tool_attempt(
+                    agent, tool_attempt_id, outcome=_attempt_outcome, committed=False,
+                )
 
     # Start spinner for CLI mode (skip when TUI handles tool progress)
     spinner = None
-    if agent._should_emit_quiet_tool_messages() and agent._should_start_quiet_spinner():
+    if runnable_calls and agent._should_emit_quiet_tool_messages() and agent._should_start_quiet_spinner():
         face = random.choice(KawaiiSpinner.get_waiting_faces())
         spinner = KawaiiSpinner(f"{face} ⚡ running {num_tools} tools concurrently", spinner_type='dots', print_fn=agent._print_fn)
         spinner.start()
 
     try:
-        runnable_calls = [
-            (i, tc, name, args)
-            for i, (tc, name, args, block_result, blocked_by_guardrail) in enumerate(parsed_calls)
-            if block_result is None
-        ]
         futures = []
         if runnable_calls:
             max_workers = min(len(runnable_calls), _MAX_TOOL_WORKERS)
             with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-                for i, tc, name, args in runnable_calls:
+                for i, tc, name, args, tool_attempt_id in runnable_calls:
                     # Propagate the agent turn's ContextVars (e.g.
                     # _approval_session_key) AND thread-local approval/sudo
                     # callbacks into the worker thread; clears callbacks on exit.
                     f = executor.submit(
-                        propagate_context_to_thread(_run_tool), i, tc, name, args
+                        propagate_context_to_thread(_run_tool),
+                        i, tc, name, args, tool_attempt_id,
                     )
                     futures.append(f)
+                    future_attempts[f] = (i, tool_attempt_id)
 
                 # Wait for all to complete with periodic heartbeats so the
                 # gateway's inactivity monitor doesn't kill us during long
@@ -470,7 +647,7 @@ def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effe
                                 force=True,
                             )
                         for f in not_done:
-                            f.cancel()
+                            _try_cancel_runnable_future(f)
                         # Give already-running tools a moment to notice the
                         # per-thread interrupt signal and exit gracefully.
                         concurrent.futures.wait(not_done, timeout=3.0)
@@ -493,7 +670,7 @@ def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effe
                             sum(1 for f in not_done if f.running()),
                         )
                         for f in not_done:
-                            f.cancel()
+                            _try_cancel_runnable_future(f)
                         _batch_deadline_fired = True
                         break
 
@@ -596,8 +773,11 @@ def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effe
                 response_preview = _preview_str[:agent.log_prefix_chars] + "..." if len(_preview_str) > agent.log_prefix_chars else _preview_str
                 safe_print(f"  ✅ Tool {i+1} completed in {tool_duration:.2f}s - {response_preview}")
 
-        agent._current_tool = None
-        agent._touch_activity(f"tool completed: {name} ({tool_duration:.1f}s)")
+        # Attempt-write failures never started: leave activity/_current_tool
+        # untouched (they were never set for this call).
+        if i not in _attempt_failed_indices:
+            agent._current_tool = None
+            agent._touch_activity(f"tool completed: {name} ({tool_duration:.1f}s)")
 
         if not blocked and agent.tool_complete_callback:
             try:
@@ -652,6 +832,7 @@ def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effe
 
 
 
+@_activate_tool_attempt_context
 def execute_tool_calls_sequential(agent, assistant_message, messages: list, effective_task_id: str, api_call_count: int = 0) -> None:
     """Execute tool calls sequentially (original behavior). Used for single calls or interactive tools."""
     for i, tool_call in enumerate(assistant_message.tool_calls, 1):
@@ -732,9 +913,36 @@ def execute_tool_calls_sequential(agent, assistant_message, messages: list, effe
             or _guardrail_block_decision is not None
             or _ts_probe_result is not None
         )
+        # Invariant: plugin blocks, guardrail blocks and Tool Search probes
+        # never execute, so they must never write a tool_attempts row.
+        # R-04 fail-closed: for a runnable call, record the attempt row
+        # BEFORE any nudge-counter, callback, checkpoint, or activity side
+        # effect.  No persistent session returns None (legacy execute without
+        # record); a write failure marks the call not-started and skips every
+        # downstream side effect and dispatch branch.  Calls that cannot pass
+        # validation (unknown tool names, malformed Tool Search bridge
+        # payloads) are not recorded; they still dispatch and return the
+        # dispatcher's error below.
+        _tool_attempt_id = None
+        _attempt_write_failed = False
+        if not _execution_blocked and _is_attempt_recordable_tool_call(agent, function_name):
+            try:
+                _tool_attempt_id = start_tool_attempt(
+                    agent, getattr(tool_call, "id", None), function_name
+                )
+            except ToolAttemptWriteError:
+                _attempt_write_failed = True
+                # Treat the not-started call like a blocked one for all
+                # downstream bookkeeping (counters, callbacks, checkpointing,
+                # activity, guardrail observation, verifier, completion hooks).
+                _execution_blocked = True
+                logger.warning(
+                    "tool %s not started: attempt record failed",
+                    function_name,
+                )
 
         if _execution_blocked:
-            # Tool blocked by plugin or guardrail policy — skip counters,
+            # Tool blocked by policy/probe or not started — skip counters,
             # callbacks, checkpointing, activity mutation, and real execution.
             pass
         # Reset nudge counters when the relevant tool is actually used
@@ -807,7 +1015,13 @@ def execute_tool_calls_sequential(agent, assistant_message, messages: list, effe
 
         tool_start_time = time.time()
 
-        if _ts_probe_result is not None:
+        if _attempt_write_failed:
+            # Fail-closed (R-04): skip every dispatch branch below
+            # (handle_function_call and the agent-level handlers) and return a
+            # generic "tool not started" JSON error without leaking internals.
+            function_result = format_attempt_write_failure(function_name)
+            tool_duration = 0.0
+        elif _ts_probe_result is not None:
             # Blind-call probe: return the schema verbatim (already a JSON
             # tool result) instead of executing with missing required args.
             function_result = _ts_probe_result
@@ -855,7 +1069,10 @@ def execute_tool_calls_sequential(agent, assistant_message, messages: list, effe
         elif function_name == "memory":
             target = function_args.get("target", "memory")
             batch_ops = function_args.get("operations")
-            from tools.memory_tool import memory_tool as _memory_tool
+            from tools.memory_tool import (
+                memory_tool as _memory_tool,
+                notify_memory_provider_writes as _notify_memory_provider_writes,
+            )
             function_result = _memory_tool(
                 action=function_args.get("action"),
                 target=target,
@@ -864,36 +1081,20 @@ def execute_tool_calls_sequential(agent, assistant_message, messages: list, effe
                 operations=batch_ops,
                 store=agent._memory_store,
             )
-            # Bridge: notify external memory provider of built-in memory writes
+            # Bridge: notify external memory providers of committed changes only
+            # (failed/refused/staged results and unchanged adds are skipped).
             if agent._memory_manager:
                 try:
-                    if batch_ops:
-                        parsed = json.loads(function_result)
-                        if parsed.get("success"):
-                            meta = agent._build_memory_write_metadata(
-                                task_id=effective_task_id,
-                                tool_call_id=getattr(tool_call, "id", None),
-                            )
-                            for op in batch_ops:
-                                if not isinstance(op, dict):
-                                    continue
-                                if op.get("action") in {"add", "replace"}:
-                                    agent._memory_manager.on_memory_write(
-                                        op.get("action", ""),
-                                        op.get("target", "memory"),
-                                        op.get("content", ""),
-                                        metadata=meta,
-                                    )
-                    elif function_args.get("action") in {"add", "replace"}:
-                        agent._memory_manager.on_memory_write(
-                            function_args.get("action", ""),
-                            target,
-                            function_args.get("content", ""),
-                            metadata=agent._build_memory_write_metadata(
-                                task_id=effective_task_id,
-                                tool_call_id=getattr(tool_call, "id", None),
-                            ),
-                        )
+                    _notify_memory_provider_writes(
+                        agent._memory_manager,
+                        agent._memory_store,
+                        function_result,
+                        function_args,
+                        build_metadata=lambda: agent._build_memory_write_metadata(
+                            task_id=effective_task_id,
+                            tool_call_id=getattr(tool_call, "id", None),
+                        ),
+                    )
                 except Exception:
                     logger.debug('non-critical operation failed', exc_info=True)
             tool_duration = time.time() - tool_start_time
@@ -1025,15 +1226,19 @@ def execute_tool_calls_sequential(agent, assistant_message, messages: list, effe
                 spinner.start()
             _spinner_result = None
             try:
-                function_result = _ra().handle_function_call(
-                    function_name, function_args, effective_task_id,
-                    tool_call_id=tool_call.id,
-                    session_id=agent.session_id or "",
-                    enabled_tools=list(agent.valid_tool_names) if agent.valid_tool_names else None,
-                    skip_pre_tool_call_hook=True,
-                    enabled_toolsets=getattr(agent, "enabled_toolsets", None),
-                    disabled_toolsets=getattr(agent, "disabled_toolsets", None),
-                )
+                # Executor already recorded the top-level attempt; mark this
+                # dispatch managed so model_tools neither duplicates it nor
+                # suppresses attempts for direct/nested calls made by the handler.
+                with managed_tool_attempt_call():
+                    function_result = _ra().handle_function_call(
+                        function_name, function_args, effective_task_id,
+                        tool_call_id=tool_call.id,
+                        session_id=agent.session_id or "",
+                        enabled_tools=list(agent.valid_tool_names) if agent.valid_tool_names else None,
+                        skip_pre_tool_call_hook=True,
+                        enabled_toolsets=getattr(agent, "enabled_toolsets", None),
+                        disabled_toolsets=getattr(agent, "disabled_toolsets", None),
+                    )
                 _spinner_result = function_result
             except Exception as tool_error:
                 function_result = f"Error executing tool '{function_name}': {tool_error}"
@@ -1047,15 +1252,18 @@ def execute_tool_calls_sequential(agent, assistant_message, messages: list, effe
                     agent._vprint(f"  {cute_msg}")
         else:
             try:
-                function_result = _ra().handle_function_call(
-                    function_name, function_args, effective_task_id,
-                    tool_call_id=tool_call.id,
-                    session_id=agent.session_id or "",
-                    enabled_tools=list(agent.valid_tool_names) if agent.valid_tool_names else None,
-                    skip_pre_tool_call_hook=True,
-                    enabled_toolsets=getattr(agent, "enabled_toolsets", None),
-                    disabled_toolsets=getattr(agent, "disabled_toolsets", None),
-                )
+                # Executor already recorded the top-level attempt; see quiet-mode
+                # branch above for the managed-call contract.
+                with managed_tool_attempt_call():
+                    function_result = _ra().handle_function_call(
+                        function_name, function_args, effective_task_id,
+                        tool_call_id=tool_call.id,
+                        session_id=agent.session_id or "",
+                        enabled_tools=list(agent.valid_tool_names) if agent.valid_tool_names else None,
+                        skip_pre_tool_call_hook=True,
+                        enabled_toolsets=getattr(agent, "enabled_toolsets", None),
+                        disabled_toolsets=getattr(agent, "disabled_toolsets", None),
+                    )
             except Exception as tool_error:
                 function_result = f"Error executing tool '{function_name}': {tool_error}"
                 logger.error("handle_function_call raised for %s: %s", function_name, tool_error, exc_info=True)
@@ -1074,6 +1282,13 @@ def execute_tool_calls_sequential(agent, assistant_message, messages: list, effe
         # Log tool errors to the persistent error log so [error] tags
         # in the UI always have a corresponding detailed entry on disk.
         _is_error_result, _ = _detect_tool_failure(function_name, function_result)
+        if _tool_attempt_id:
+            finish_tool_attempt(
+                agent,
+                _tool_attempt_id,
+                outcome="error" if _is_error_result else "success",
+                committed=False,
+            )
         if not _execution_blocked:
             function_result = agent._append_guardrail_observation(
                 function_name,
@@ -1116,8 +1331,11 @@ def execute_tool_calls_sequential(agent, assistant_message, messages: list, effe
             except Exception as cb_err:
                 logging.debug(f"Tool progress callback error: {cb_err}")
 
-        agent._current_tool = None
-        agent._touch_activity(f"tool completed: {function_name} ({tool_duration:.1f}s)")
+        # Attempt-write failures never started: leave activity/_current_tool
+        # untouched (they were never set for this call).
+        if not _attempt_write_failed:
+            agent._current_tool = None
+            agent._touch_activity(f"tool completed: {function_name} ({tool_duration:.1f}s)")
 
         if agent.verbose_logging:
             logging.debug(f"Tool {function_name} completed in {tool_duration:.2f}s")

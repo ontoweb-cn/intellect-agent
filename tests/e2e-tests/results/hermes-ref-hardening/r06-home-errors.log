@@ -1,0 +1,87 @@
+2026-12-30 05:11:44,398 WARNING intellect_cli.plugins: Plugin 'web-keenable' has no register() function
+2026-12-30 05:11:44,406 WARNING intellect_cli.plugins: Plugin 'api-server-platform' has no register() function
+2026-12-30 05:11:44,406 WARNING intellect_cli.plugins: Plugin 'bluebubbles-platform' has no register() function
+2026-12-30 05:11:44,407 WARNING intellect_cli.plugins: Plugin 'dingtalk-platform' has no register() function
+2026-12-30 05:11:44,644 WARNING intellect_cli.plugins: Plugin 'email-platform' has no register() function
+2026-12-30 05:11:44,645 WARNING intellect_cli.plugins: Plugin 'feishu-platform' has no register() function
+2026-12-30 05:11:44,649 WARNING intellect_cli.plugins: Plugin 'homeassistant-platform' has no register() function
+2026-12-30 05:11:44,654 WARNING intellect_cli.plugins: Plugin 'matrix-platform' has no register() function
+2026-12-30 05:11:44,656 WARNING intellect_cli.plugins: Plugin 'msgraph-webhook-platform' has no register() function
+2026-12-30 05:11:44,658 WARNING intellect_cli.plugins: Plugin 'signal-platform' has no register() function
+2026-12-30 05:11:44,659 WARNING intellect_cli.plugins: Plugin 'slack-platform' has no register() function
+2026-12-30 05:11:44,659 WARNING intellect_cli.plugins: Plugin 'sms-platform' has no register() function
+2026-12-30 05:11:44,660 WARNING intellect_cli.plugins: Plugin 'team-bridge-platform' has no register() function
+2026-12-30 05:11:44,683 WARNING intellect_cli.plugins: Plugin 'telegram-platform' has no register() function
+2026-12-30 05:11:44,683 WARNING intellect_cli.plugins: Plugin 'webhook-platform' has no register() function
+2026-12-30 05:11:44,683 WARNING intellect_cli.plugins: Plugin 'wecom-platform' has no register() function
+2026-12-30 05:11:44,684 WARNING intellect_cli.plugins: Plugin 'weixin-platform' has no register() function
+2026-12-30 05:11:44,684 WARNING intellect_cli.plugins: Plugin 'whatsapp-platform' has no register() function
+2026-12-30 05:11:44,684 WARNING intellect_cli.plugins: Plugin 'whatsapp-cloud' has no register() function
+2026-12-30 05:11:44,685 WARNING intellect_cli.plugins: Plugin 'yuanbao-platform' has no register() function
+2026-12-30 05:11:45,654 WARNING __main__: No messaging platforms enabled.
+2026-12-30 05:11:50,578 WARNING intellect_cli.plugins: Plugin 'web-keenable' has no register() function
+2026-12-30 05:11:50,581 WARNING intellect_cli.plugins: Plugin 'api-server-platform' has no register() function
+2026-12-30 05:11:50,581 WARNING intellect_cli.plugins: Plugin 'bluebubbles-platform' has no register() function
+2026-12-30 05:11:50,581 WARNING intellect_cli.plugins: Plugin 'dingtalk-platform' has no register() function
+2026-12-30 05:11:50,752 WARNING intellect_cli.plugins: Plugin 'email-platform' has no register() function
+2026-12-30 05:11:50,752 WARNING intellect_cli.plugins: Plugin 'feishu-platform' has no register() function
+2026-12-30 05:11:50,756 WARNING intellect_cli.plugins: Plugin 'homeassistant-platform' has no register() function
+2026-12-30 05:11:50,761 WARNING intellect_cli.plugins: Plugin 'matrix-platform' has no register() function
+2026-12-30 05:11:50,763 WARNING intellect_cli.plugins: Plugin 'msgraph-webhook-platform' has no register() function
+2026-12-30 05:11:50,764 WARNING intellect_cli.plugins: Plugin 'signal-platform' has no register() function
+2026-12-30 05:11:50,764 WARNING intellect_cli.plugins: Plugin 'slack-platform' has no register() function
+2026-12-30 05:11:50,765 WARNING intellect_cli.plugins: Plugin 'sms-platform' has no register() function
+2026-12-30 05:11:50,765 WARNING intellect_cli.plugins: Plugin 'team-bridge-platform' has no register() function
+2026-12-30 05:11:50,786 WARNING intellect_cli.plugins: Plugin 'telegram-platform' has no register() function
+2026-12-30 05:11:50,786 WARNING intellect_cli.plugins: Plugin 'webhook-platform' has no register() function
+2026-12-30 05:11:50,787 WARNING intellect_cli.plugins: Plugin 'wecom-platform' has no register() function
+2026-12-30 05:11:50,787 WARNING intellect_cli.plugins: Plugin 'weixin-platform' has no register() function
+2026-12-30 05:11:50,788 WARNING intellect_cli.plugins: Plugin 'whatsapp-platform' has no register() function
+2026-12-30 05:11:50,789 WARNING intellect_cli.plugins: Plugin 'whatsapp-cloud' has no register() function
+2026-12-30 05:11:50,790 WARNING intellect_cli.plugins: Plugin 'yuanbao-platform' has no register() function
+2026-12-30 05:11:52,048 WARNING gateway.run: No messaging platforms enabled.
+2026-12-30 05:11:52,251 WARNING gateway.run: Shutdown context: signal=SIGTERM under_systemd=yes parent_pid=1 parent_name=? loadavg_1m=17.43 parent_cmdline='(unknown)'
+2026-12-30 05:11:53,598 WARNING intellect_cli.plugins: Plugin 'web-keenable' has no register() function
+2026-12-30 05:11:53,601 WARNING intellect_cli.plugins: Plugin 'api-server-platform' has no register() function
+2026-12-30 05:11:53,602 WARNING intellect_cli.plugins: Plugin 'bluebubbles-platform' has no register() function
+2026-12-30 05:11:53,602 WARNING intellect_cli.plugins: Plugin 'dingtalk-platform' has no register() function
+2026-12-30 05:11:53,775 WARNING intellect_cli.plugins: Plugin 'email-platform' has no register() function
+2026-12-30 05:11:53,776 WARNING intellect_cli.plugins: Plugin 'feishu-platform' has no register() function
+2026-12-30 05:11:53,779 WARNING intellect_cli.plugins: Plugin 'homeassistant-platform' has no register() function
+2026-12-30 05:11:53,782 WARNING intellect_cli.plugins: Plugin 'matrix-platform' has no register() function
+2026-12-30 05:11:53,783 WARNING intellect_cli.plugins: Plugin 'msgraph-webhook-platform' has no register() function
+2026-12-30 05:11:53,783 WARNING intellect_cli.plugins: Plugin 'signal-platform' has no register() function
+2026-12-30 05:11:53,784 WARNING intellect_cli.plugins: Plugin 'slack-platform' has no register() function
+2026-12-30 05:11:53,784 WARNING intellect_cli.plugins: Plugin 'sms-platform' has no register() function
+2026-12-30 05:11:53,784 WARNING intellect_cli.plugins: Plugin 'team-bridge-platform' has no register() function
+2026-12-30 05:11:53,800 WARNING intellect_cli.plugins: Plugin 'telegram-platform' has no register() function
+2026-12-30 05:11:53,801 WARNING intellect_cli.plugins: Plugin 'webhook-platform' has no register() function
+2026-12-30 05:11:53,801 WARNING intellect_cli.plugins: Plugin 'wecom-platform' has no register() function
+2026-12-30 05:11:53,802 WARNING intellect_cli.plugins: Plugin 'weixin-platform' has no register() function
+2026-12-30 05:11:53,802 WARNING intellect_cli.plugins: Plugin 'whatsapp-platform' has no register() function
+2026-12-30 05:11:53,802 WARNING intellect_cli.plugins: Plugin 'whatsapp-cloud' has no register() function
+2026-12-30 05:11:53,802 WARNING intellect_cli.plugins: Plugin 'yuanbao-platform' has no register() function
+2026-12-30 05:11:54,469 WARNING __main__: No messaging platforms enabled.
+2026-12-30 05:11:55,396 WARNING __main__: Shutdown context: signal=SIGTERM under_systemd=no parent_pid=67150 parent_name=? loadavg_1m=17.08 parent_cmdline='(unknown)'
+2026-12-30 05:11:56,774 WARNING intellect_cli.plugins: Plugin 'web-keenable' has no register() function
+2026-12-30 05:11:56,779 WARNING intellect_cli.plugins: Plugin 'api-server-platform' has no register() function
+2026-12-30 05:11:56,780 WARNING intellect_cli.plugins: Plugin 'bluebubbles-platform' has no register() function
+2026-12-30 05:11:56,780 WARNING intellect_cli.plugins: Plugin 'dingtalk-platform' has no register() function
+2026-12-30 05:11:56,993 WARNING intellect_cli.plugins: Plugin 'email-platform' has no register() function
+2026-12-30 05:11:56,994 WARNING intellect_cli.plugins: Plugin 'feishu-platform' has no register() function
+2026-12-30 05:11:56,998 WARNING intellect_cli.plugins: Plugin 'homeassistant-platform' has no register() function
+2026-12-30 05:11:57,002 WARNING intellect_cli.plugins: Plugin 'matrix-platform' has no register() function
+2026-12-30 05:11:57,002 WARNING intellect_cli.plugins: Plugin 'msgraph-webhook-platform' has no register() function
+2026-12-30 05:11:57,003 WARNING intellect_cli.plugins: Plugin 'signal-platform' has no register() function
+2026-12-30 05:11:57,004 WARNING intellect_cli.plugins: Plugin 'slack-platform' has no register() function
+2026-12-30 05:11:57,004 WARNING intellect_cli.plugins: Plugin 'sms-platform' has no register() function
+2026-12-30 05:11:57,005 WARNING intellect_cli.plugins: Plugin 'team-bridge-platform' has no register() function
+2026-12-30 05:11:57,020 WARNING intellect_cli.plugins: Plugin 'telegram-platform' has no register() function
+2026-12-30 05:11:57,021 WARNING intellect_cli.plugins: Plugin 'webhook-platform' has no register() function
+2026-12-30 05:11:57,021 WARNING intellect_cli.plugins: Plugin 'wecom-platform' has no register() function
+2026-12-30 05:11:57,021 WARNING intellect_cli.plugins: Plugin 'weixin-platform' has no register() function
+2026-12-30 05:11:57,022 WARNING intellect_cli.plugins: Plugin 'whatsapp-platform' has no register() function
+2026-12-30 05:11:57,022 WARNING intellect_cli.plugins: Plugin 'whatsapp-cloud' has no register() function
+2026-12-30 05:11:57,022 WARNING intellect_cli.plugins: Plugin 'yuanbao-platform' has no register() function
+2026-12-30 05:11:57,665 WARNING __main__: No messaging platforms enabled.
+2026-12-30 05:11:58,704 WARNING __main__: Shutdown context: signal=SIGTERM under_systemd=no parent_pid=67150 parent_name=? loadavg_1m=17.08 parent_cmdline='(unknown)'

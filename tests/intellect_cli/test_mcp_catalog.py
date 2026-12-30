@@ -7,6 +7,7 @@ launch an MCP is mocked.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from unittest.mock import patch
 
@@ -32,7 +33,7 @@ def _default_mock_probe(monkeypatch):
     # module\'s plumbing).
     import intellect_cli.mcp_catalog as mc
 
-    monkeypatch.setattr(mc, "_probe_tools", lambda name: None)
+    monkeypatch.setattr(mc, "_probe_tools", lambda name, server_cfg=None: None)
 
 
 @pytest.fixture
@@ -99,6 +100,56 @@ def _entry(name: str):
     e = get_entry(name)
     assert e is not None, f"catalog entry {name!r} missing"
     return e
+
+
+@pytest.fixture
+def home(_isolate_intellect_home):
+    """Alias for the isolated INTELLECT_HOME fixture (readable in tests)."""
+    return _isolate_intellect_home
+
+
+def _oauth_http_manifest(url: str = "https://mcp.example.com/sse", **extra) -> dict:
+    body = _basic_manifest(
+        transport={"type": "http", "url": url},
+        auth={"type": "oauth"},
+    )
+    body.update(extra)
+    return body
+
+
+def _write_oauth_token(home: Path, name: str, url: str | None = None) -> Path:
+    """Write a minimal (optionally URL-bound) MCP OAuth token file."""
+    token_dir = home / "mcp-tokens"
+    token_dir.mkdir(parents=True, exist_ok=True)
+    payload = {"access_token": "tok", "token_type": "Bearer"}
+    if url is not None:
+        payload["intellect_resource"] = url
+    path = token_dir / f"{name}.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
+def _capture_probe(monkeypatch, result):
+    """Patch _probe_tools to record both the in-memory probe config and what
+    was on disk at probe time."""
+    import intellect_cli.mcp_catalog as mc
+
+    seen: dict = {}
+
+    def fake(name, server_cfg=None):
+        cfg = server_cfg or {}
+        seen["auth"] = cfg.get("auth")
+        seen["url"] = cfg.get("url")
+        seen["probe_server_cfg"] = dict(cfg)
+        from intellect_cli.config import load_config
+
+        disk_cfg = load_config().get("mcp_servers") or {}
+        seen["disk_entry_during_probe"] = disk_cfg.get(name)
+        seen["disk_servers_during_probe"] = dict(disk_cfg)
+        return result
+
+    monkeypatch.setattr(mc, "_probe_tools", fake)
+    return seen
 
 
 
@@ -270,12 +321,11 @@ class TestInstall:
         assert get_env_value("DEMO_KEY") == "secret-val"
         assert "demo" in load_config()["mcp_servers"]
 
-    def test_install_http_oauth_writes_auth_marker(self, catalog_dir):
-        body = _basic_manifest(
-            transport={"type": "http", "url": "https://mcp.example.com/sse"},
-            auth={"type": "oauth"},
-        )
+    def test_install_http_oauth_writes_auth_marker(self, catalog_dir, home):
+        body = _oauth_http_manifest()
         _write_manifest(catalog_dir, "demo", body)
+        # A token bound to the configured URL backs the auth marker.
+        _write_oauth_token(home, "demo", "https://MCP.Example.com:443/sse/")
 
         from intellect_cli.mcp_catalog import install_entry
         from intellect_cli.config import load_config
@@ -285,6 +335,283 @@ class TestInstall:
         server = load_config()["mcp_servers"]["demo"]
         assert server["url"] == "https://mcp.example.com/sse"
         assert server["auth"] == "oauth"
+
+
+class TestOAuthInstallAuthTiming:
+    """R-02: catalog installs persist auth: oauth only with a matching token."""
+
+    def test_probe_fail_without_token_strips_auth_marker(
+        self, catalog_dir, home, capsys
+    ):
+        _write_manifest(catalog_dir, "demo", _oauth_http_manifest())
+
+        from intellect_cli.config import load_config
+        from intellect_cli.mcp_catalog import install_entry
+
+        install_entry(_entry("demo"), enable=True)
+        out = capsys.readouterr().out
+
+        assert "No OAuth token was obtained" in out
+        assert "auth: oauth was not saved" in out
+        assert "intellect mcp login demo" in out
+        assert "Run `intellect mcp login demo` to finish OAuth" in out
+        server = load_config()["mcp_servers"]["demo"]
+        assert server["url"] == "https://mcp.example.com/sse"
+        assert "auth" not in server
+
+    def test_probe_success_no_tools_without_token_strips_auth_marker(
+        self, catalog_dir, home, capsys, monkeypatch
+    ):
+        _write_manifest(catalog_dir, "demo", _oauth_http_manifest())
+        seen = _capture_probe(monkeypatch, [])
+
+        from intellect_cli.config import load_config
+        from intellect_cli.mcp_catalog import install_entry
+
+        install_entry(_entry("demo"), enable=True)
+        out = capsys.readouterr().out
+
+        # The probe saw auth: oauth in memory so OAuth could run, but nothing
+        # was written to config.yaml during the probe (P2-7).
+        assert seen["auth"] == "oauth"
+        assert seen["url"] == "https://mcp.example.com/sse"
+        assert seen["disk_entry_during_probe"] is None
+        assert "No OAuth token was obtained" in out
+        server = load_config()["mcp_servers"]["demo"]
+        assert "auth" not in server
+        assert "tools" not in server
+
+    def test_false_success_tools_without_token_strips_auth_marker(
+        self, catalog_dir, home, capsys, monkeypatch
+    ):
+        """Server allows anonymous tools/list → probe succeeds, no token."""
+        _write_manifest(catalog_dir, "demo", _oauth_http_manifest())
+        seen = _capture_probe(monkeypatch, [("alpha", "a"), ("beta", "b")])
+        import sys as _sys
+        monkeypatch.setattr(_sys.stdin, "isatty", lambda: False)
+
+        from intellect_cli.config import load_config
+        from intellect_cli.mcp_catalog import install_entry
+
+        install_entry(_entry("demo"), enable=True)
+        out = capsys.readouterr().out
+
+        assert seen["auth"] == "oauth"
+        assert seen["disk_entry_during_probe"] is None
+        assert "No OAuth token was obtained" in out
+        server = load_config()["mcp_servers"]["demo"]
+        assert "auth" not in server
+
+    def test_probe_success_with_matching_token_keeps_auth_marker(
+        self, catalog_dir, home, capsys, monkeypatch
+    ):
+        _write_manifest(catalog_dir, "demo", _oauth_http_manifest())
+        _write_oauth_token(home, "demo", "https://mcp.example.com/sse")
+        seen = _capture_probe(monkeypatch, [("alpha", "a")])
+        import sys as _sys
+        monkeypatch.setattr(_sys.stdin, "isatty", lambda: False)
+
+        from intellect_cli.config import load_config
+        from intellect_cli.mcp_catalog import install_entry
+
+        install_entry(_entry("demo"), enable=True)
+        out = capsys.readouterr().out
+
+        assert seen["auth"] == "oauth"
+        assert seen["disk_entry_during_probe"] is None
+        assert "auth: oauth was not saved" not in out
+        assert "Run `intellect mcp login demo` to finish OAuth" not in out
+        server = load_config()["mcp_servers"]["demo"]
+        assert server["auth"] == "oauth"
+        assert "tools" not in server
+
+    def test_url_mismatched_token_strips_auth_marker_and_preserves_file(
+        self, catalog_dir, home, capsys
+    ):
+        _write_manifest(catalog_dir, "demo", _oauth_http_manifest())
+        token_path = _write_oauth_token(
+            home, "demo", "https://old.example.com/sse"
+        )
+        before = token_path.read_text(encoding="utf-8")
+
+        from intellect_cli.config import load_config
+        from intellect_cli.mcp_catalog import install_entry
+
+        install_entry(_entry("demo"), enable=True)
+        out = capsys.readouterr().out
+
+        assert "No OAuth token was obtained" in out
+        server = load_config()["mcp_servers"]["demo"]
+        assert "auth" not in server
+        assert token_path.exists()
+        assert token_path.read_text(encoding="utf-8") == before
+
+    def test_provider_mediated_oauth_keeps_auth_marker_without_token(
+        self, catalog_dir, home, capsys
+    ):
+        """Provider-mediated entries rely on `intellect auth <provider>`."""
+        body = _basic_manifest(
+            transport={"type": "http", "url": "https://mcp.example.com/sse"},
+            auth={"type": "oauth", "provider": "google"},
+        )
+        _write_manifest(catalog_dir, "demo", body)
+
+        from intellect_cli.config import load_config
+        from intellect_cli.mcp_catalog import install_entry
+
+        install_entry(_entry("demo"), enable=True)
+        out = capsys.readouterr().out
+
+        assert "intellect auth google" in out
+        assert "No OAuth token was obtained" not in out
+        server = load_config()["mcp_servers"]["demo"]
+        assert server["auth"] == "oauth"
+
+    def test_login_after_stripped_install_restores_auth_marker(
+        self, catalog_dir, home, capsys, monkeypatch
+    ):
+        """mcp install (no token) → auth stripped → mcp login → auth restored."""
+        _write_manifest(catalog_dir, "demo", _oauth_http_manifest())
+
+        from intellect_cli.config import load_config
+        from intellect_cli.mcp_catalog import install_entry
+
+        install_entry(_entry("demo"), enable=True)
+        assert "auth" not in load_config()["mcp_servers"]["demo"]
+
+        class _FakeManager:
+            def remove(self, name):
+                pass
+
+        monkeypatch.setattr(
+            "tools.mcp_oauth_manager.get_manager", lambda: _FakeManager()
+        )
+        probe_seen = {}
+
+        def fake_probe(name, cfg):
+            probe_seen["auth"] = cfg.get("auth")
+            _write_oauth_token(home, name, "https://mcp.example.com/sse")
+            return [("alpha", "a")]
+
+        monkeypatch.setattr(
+            "intellect_cli.mcp_config._probe_single_server", fake_probe
+        )
+
+        from types import SimpleNamespace
+        from intellect_cli.mcp_config import cmd_mcp_login
+
+        cmd_mcp_login(SimpleNamespace(name="demo"))
+        out = capsys.readouterr().out
+
+        assert probe_seen["auth"] == "oauth"
+        assert "Authenticated — 1 tool(s) available" in out
+        assert "Saved auth: oauth for 'demo' in config." in out
+        server = load_config()["mcp_servers"]["demo"]
+        assert server["auth"] == "oauth"
+        assert server["url"] == "https://mcp.example.com/sse"
+
+    def test_tool_selection_exception_still_strips_unbacked_auth(
+        self, catalog_dir, home, monkeypatch
+    ):
+        """The finally-reconcile must not leave auth: oauth on a crashed probe."""
+        _write_manifest(catalog_dir, "demo", _oauth_http_manifest())
+        import intellect_cli.mcp_catalog as mc
+        from intellect_cli.config import load_config
+
+        seen: dict = {}
+
+        def boom(*args, **kwargs):
+            seen["disk_during_probe"] = (
+                (load_config().get("mcp_servers") or {}).get("demo")
+            )
+            raise RuntimeError("probe crashed")
+
+        monkeypatch.setattr(mc, "_apply_tool_selection", boom)
+
+        from intellect_cli.mcp_catalog import install_entry
+
+        with pytest.raises(RuntimeError, match="probe crashed"):
+            install_entry(_entry("demo"), enable=True)
+
+        assert seen["disk_during_probe"] is None, (
+            "config must not be written before/during probe"
+        )
+        server = load_config()["mcp_servers"]["demo"]
+        assert "auth" not in server
+        assert server["url"] == "https://mcp.example.com/sse"
+        assert server["enabled"] is True
+
+    def test_install_writes_config_exactly_once_with_consistent_auth(
+        self, catalog_dir, home, monkeypatch, capsys
+    ):
+        """P2-7: no temporary auth: oauth file write; one final consistent write."""
+        body = _oauth_http_manifest()
+        body["tools"] = {"default_enabled": ["alpha"]}
+        _write_manifest(catalog_dir, "demo", body)
+        seen = _capture_probe(monkeypatch, [("alpha", "a"), ("beta", "b")])
+        import sys as _sys
+        monkeypatch.setattr(_sys.stdin, "isatty", lambda: False)
+
+        import intellect_cli.mcp_catalog as mc
+        from intellect_cli.config import load_config
+
+        real_save = mc.save_config
+        writes: list[dict] = []
+
+        def spy_save(cfg):
+            writes.append(
+                {
+                    "demo": (cfg.get("mcp_servers") or {}).get("demo"),
+                }
+            )
+            real_save(cfg)
+
+        monkeypatch.setattr(mc, "save_config", spy_save)
+
+        from intellect_cli.mcp_catalog import install_entry
+
+        install_entry(_entry("demo"), enable=True)
+
+        assert seen["auth"] == "oauth"
+        assert seen["disk_entry_during_probe"] is None
+        assert len(writes) == 1, f"expected one final config write, got {writes}"
+        assert writes[0]["demo"]["url"] == "https://mcp.example.com/sse"
+        assert "auth" not in writes[0]["demo"]
+        server = load_config()["mcp_servers"]["demo"]
+        assert "auth" not in server
+        assert server["tools"]["include"] == ["alpha"]
+
+    def test_install_probe_failure_writes_once_without_temp_auth(
+        self, catalog_dir, home, monkeypatch, capsys
+    ):
+        """Probe failure path keeps its save semantics but only persists once."""
+        body = _oauth_http_manifest()
+        body["tools"] = {"default_enabled": ["alpha", "beta"]}
+        _write_manifest(catalog_dir, "demo", body)
+        seen = _capture_probe(monkeypatch, None)
+
+        import intellect_cli.mcp_catalog as mc
+        from intellect_cli.config import load_config
+
+        real_save = mc.save_config
+        writes = []
+        monkeypatch.setattr(
+            mc, "save_config", lambda cfg: (writes.append(cfg), real_save(cfg))
+        )
+
+        from intellect_cli.mcp_catalog import install_entry
+
+        install_entry(_entry("demo"), enable=True)
+        out = capsys.readouterr().out
+
+        assert seen["auth"] == "oauth"
+        assert seen["disk_entry_during_probe"] is None
+        assert "No OAuth token was obtained" in out
+        assert len(writes) == 1
+        server = load_config()["mcp_servers"]["demo"]
+        assert "auth" not in server
+        assert server["tools"]["include"] == ["alpha", "beta"]
+        assert server["enabled"] is True
 
     def test_install_required_env_missing_raises(self, catalog_dir, monkeypatch):
         body = _basic_manifest(
@@ -326,6 +653,104 @@ class TestUninstall:
         from intellect_cli.mcp_catalog import uninstall_entry
 
         assert uninstall_entry("nonexistent") is False
+
+    def test_uninstall_removes_oauth_token_client_meta(self, catalog_dir, home):
+        from intellect_cli.config import load_config, save_config
+        from intellect_cli.mcp_catalog import uninstall_entry
+
+        url = "https://mcp.example.com/sse"
+        cfg = load_config()
+        cfg.setdefault("mcp_servers", {})["demo"] = {
+            "url": url,
+            "auth": "oauth",
+            "enabled": True,
+        }
+        save_config(cfg)
+        token_dir = home / "mcp-tokens"
+        token_dir.mkdir(parents=True, exist_ok=True)
+        files = {
+            "tokens": token_dir / "demo.json",
+            "client": token_dir / "demo.client.json",
+            "meta": token_dir / "demo.meta.json",
+        }
+        for path in files.values():
+            path.write_text(
+                json.dumps(
+                    {"access_token": "tok", "intellect_resource": url}
+                ),
+                encoding="utf-8",
+            )
+        # Another server's credentials must remain untouched.
+        other = token_dir / "other.json"
+        other.write_text(
+            json.dumps({"access_token": "other", "intellect_resource": "https://other.example.com/mcp"}),
+            encoding="utf-8",
+        )
+
+        assert uninstall_entry("demo", purge_install_dir=False) is True
+
+        assert "demo" not in load_config().get("mcp_servers", {})
+        for path in files.values():
+            assert not path.exists(), f"{path} should have been removed"
+        assert other.exists(), "unrelated server credentials were deleted"
+
+    def test_uninstall_preserves_credentials_bound_to_other_url(
+        self, catalog_dir, home
+    ):
+        from intellect_cli.config import load_config, save_config
+        from intellect_cli.mcp_catalog import uninstall_entry
+
+        cfg = load_config()
+        cfg.setdefault("mcp_servers", {})["demo"] = {
+            "url": "https://new.example.com/sse",
+            "auth": "oauth",
+        }
+        save_config(cfg)
+        token_dir = home / "mcp-tokens"
+        token_dir.mkdir(parents=True, exist_ok=True)
+        token_file = token_dir / "demo.json"
+        token_file.write_text(
+            json.dumps(
+                {
+                    "access_token": "old",
+                    "intellect_resource": "https://old.example.com/sse",
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        assert uninstall_entry("demo", purge_install_dir=False) is True
+        assert "demo" not in load_config().get("mcp_servers", {})
+        assert token_file.exists(), "credential bound to a different URL was deleted"
+
+    def test_uninstall_preserves_shared_credential_file_on_name_collision(
+        self, catalog_dir, home
+    ):
+        from intellect_cli.config import load_config, save_config
+        from intellect_cli.mcp_catalog import uninstall_entry
+
+        cfg = load_config()
+        cfg.setdefault("mcp_servers", {})["a.b"] = {
+            "url": "https://a.example.com/mcp",
+        }
+        cfg["mcp_servers"]["a_b"] = {
+            "url": "https://b.example.com/mcp",
+        }
+        save_config(cfg)
+        token_dir = home / "mcp-tokens"
+        token_dir.mkdir(parents=True, exist_ok=True)
+        shared = token_dir / "a_b.json"
+        shared.write_text(
+            json.dumps(
+                {"access_token": "b", "intellect_resource": "https://b.example.com/mcp"}
+            ),
+            encoding="utf-8",
+        )
+
+        assert uninstall_entry("a.b", purge_install_dir=False) is True
+        assert "a.b" not in load_config().get("mcp_servers", {})
+        assert "a_b" in load_config().get("mcp_servers", {})
+        assert shared.exists(), "shared credential file for colliding server was deleted"
 
 
 # ---------------------------------------------------------------------------
@@ -421,7 +846,7 @@ class TestToolSelection:
         import intellect_cli.mcp_catalog as mc
 
         probed = self._make_probed("alpha", "beta", "gamma", "delta")
-        monkeypatch.setattr(mc, "_probe_tools", lambda name: probed)
+        monkeypatch.setattr(mc, "_probe_tools", lambda name, server_cfg=None: probed)
         import sys as _sys
         monkeypatch.setattr(_sys.stdin, "isatty", lambda: False)
 
@@ -440,7 +865,7 @@ class TestToolSelection:
         import intellect_cli.mcp_catalog as mc
 
         probed = self._make_probed("x", "y")
-        monkeypatch.setattr(mc, "_probe_tools", lambda name: probed)
+        monkeypatch.setattr(mc, "_probe_tools", lambda name, server_cfg=None: probed)
         import sys as _sys
         monkeypatch.setattr(_sys.stdin, "isatty", lambda: False)
 
@@ -463,7 +888,7 @@ class TestToolSelection:
         import intellect_cli.mcp_catalog as mc
 
         probed = self._make_probed("real", "other")
-        monkeypatch.setattr(mc, "_probe_tools", lambda name: probed)
+        monkeypatch.setattr(mc, "_probe_tools", lambda name, server_cfg=None: probed)
         import sys as _sys
         monkeypatch.setattr(_sys.stdin, "isatty", lambda: False)
 
@@ -486,7 +911,7 @@ class TestToolSelection:
 
         import intellect_cli.mcp_catalog as mc
         probed = self._make_probed("alpha", "beta", "gamma")
-        monkeypatch.setattr(mc, "_probe_tools", lambda name: probed)
+        monkeypatch.setattr(mc, "_probe_tools", lambda name, server_cfg=None: probed)
         import sys as _sys
         monkeypatch.setattr(_sys.stdin, "isatty", lambda: False)
 

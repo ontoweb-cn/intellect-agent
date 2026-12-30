@@ -1,0 +1,26 @@
+WARNING intellect_cli.plugins: Plugin 'web-keenable' has no register() function
+WARNING intellect_cli.plugins: Plugin 'api-server-platform' has no register() function
+WARNING intellect_cli.plugins: Plugin 'bluebubbles-platform' has no register() function
+WARNING intellect_cli.plugins: Plugin 'dingtalk-platform' has no register() function
+WARNING intellect_cli.plugins: Plugin 'email-platform' has no register() function
+WARNING intellect_cli.plugins: Plugin 'feishu-platform' has no register() function
+WARNING intellect_cli.plugins: Plugin 'homeassistant-platform' has no register() function
+WARNING intellect_cli.plugins: Plugin 'matrix-platform' has no register() function
+WARNING intellect_cli.plugins: Plugin 'msgraph-webhook-platform' has no register() function
+WARNING intellect_cli.plugins: Plugin 'signal-platform' has no register() function
+WARNING intellect_cli.plugins: Plugin 'slack-platform' has no register() function
+WARNING intellect_cli.plugins: Plugin 'sms-platform' has no register() function
+WARNING intellect_cli.plugins: Plugin 'team-bridge-platform' has no register() function
+WARNING intellect_cli.plugins: Plugin 'telegram-platform' has no register() function
+WARNING intellect_cli.plugins: Plugin 'webhook-platform' has no register() function
+WARNING intellect_cli.plugins: Plugin 'wecom-platform' has no register() function
+WARNING intellect_cli.plugins: Plugin 'weixin-platform' has no register() function
+WARNING intellect_cli.plugins: Plugin 'whatsapp-platform' has no register() function
+WARNING intellect_cli.plugins: Plugin 'whatsapp-cloud' has no register() function
+WARNING intellect_cli.plugins: Plugin 'yuanbao-platform' has no register() function
+[33m⚠ Deprecated .env settings detected:[0m
+  [33m⚠[0m TERMINAL_CWD=/tmp/ia-r06-e2e-a1ymhn0j/home found in .env — this is deprecated.
+  [2mMove to config.yaml instead:  terminal:\n    cwd: /your/project/path[0m
+  [2mThen remove the old entries from /tmp/ia-r06-e2e-a1ymhn0j/iaint/.env[0m
+
+WARNING __main__: No messaging platforms enabled.

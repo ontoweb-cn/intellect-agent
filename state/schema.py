@@ -465,6 +465,25 @@ CREATE TABLE IF NOT EXISTS session_index (
     last_resume_marked_at REAL
 );
 CREATE INDEX IF NOT EXISTS idx_session_index_platform ON session_index(platform);
+-- Tool-dispatch attempts (R-04): written immediately before a tool handler
+-- starts, marked ``finished`` once it returns, and marked result-committed
+-- (``result_committed_at``) only after the tool result has been durably
+-- persisted. A lingering ``started`` row, or a ``finished`` row whose
+-- ``result_committed_at`` is still NULL, means the outcome is unknown.
+CREATE TABLE IF NOT EXISTS tool_attempts (
+    attempt_id   TEXT PRIMARY KEY,
+    session_id   TEXT NOT NULL,
+    tool_call_id TEXT,
+    tool_name    TEXT NOT NULL,
+    status       TEXT NOT NULL DEFAULT 'started',
+    outcome      TEXT,
+    started_at   REAL NOT NULL,
+    finished_at  REAL,
+    result_committed_at REAL,
+    notified_at  REAL
+);
+CREATE INDEX IF NOT EXISTS idx_tool_attempts_session_status
+    ON tool_attempts(session_id, status, started_at);
 """
 
 FTS_SQL = """

@@ -23,6 +23,7 @@ See references/mcp-catalog.md (this repo's skill) for the manifest schema.
 
 from __future__ import annotations
 
+import logging
 import re
 import shutil
 import subprocess
@@ -43,6 +44,8 @@ from intellect_cli.config import (
 from intellect_cli.cli_output import prompt as _prompt_input
 
 _MANIFEST_VERSION = 1
+
+logger = logging.getLogger(__name__)
 
 # Substituted at install time inside `transport.command` / `transport.args`.
 _INSTALL_DIR_VAR = "${INSTALL_DIR}"
@@ -475,6 +478,68 @@ def _build_server_config(
     return cfg
 
 
+def _is_native_oauth_entry(entry: CatalogEntry) -> bool:
+    """True when *entry* uses Intellect's built-in MCP OAuth 2.1 flow.
+
+    Provider-mediated OAuth entries (``auth.provider`` set, e.g. Google or
+    GitHub) rely on ``intellect auth <provider>`` and never produce MCP token
+    files, so the URL-bound token check must not touch them.
+    """
+    return entry.auth.type == "oauth" and not entry.auth.provider
+
+
+def _reconcile_catalog_oauth_auth_in_memory(
+    entry: CatalogEntry, server_cfg: dict
+) -> bool:
+    """Drop in-memory ``auth: oauth`` unless a matching token exists.
+
+    Native OAuth entries carry ``auth: oauth`` in the in-memory probe config so
+    the tool probe actually starts the OAuth flow. That temporary marker is
+    never persisted before probing: :func:`install_entry` writes ``server_cfg``
+    exactly once afterwards, and only keeps ``auth: oauth`` when a token bound
+    to the configured URL landed on disk. Otherwise the marker is stripped and
+    the user is pointed at ``intellect mcp login`` (which bootstraps it back on
+    success). Provider-mediated entries (``auth.provider`` set) are untouched.
+
+    Returns True when the marker was removed.
+    """
+    if entry.transport.type != "http" or not _is_native_oauth_entry(entry):
+        return False
+    url = server_cfg.get("url") or entry.transport.url
+    if not url:
+        return False
+
+    # Lazy import: catalog stays cheap to load and mcp_config pulls in
+    # tools.mcp_tool at import time. _drop_oauth_auth_without_token only
+    # mutates the dict and reads on-disk tokens; it does not write config.
+    from intellect_cli.mcp_config import _drop_oauth_auth_without_token
+
+    if not _drop_oauth_auth_without_token(entry.name, url, server_cfg):
+        return False
+    print(color(
+        f"  No OAuth token was obtained for '{entry.name}' — auth: oauth was "
+        "not saved.",
+        Colors.YELLOW,
+    ))
+    print(color(
+        f"  Run `intellect mcp login {entry.name}` to complete OAuth; the "
+        "auth marker is added on success.",
+        Colors.YELLOW,
+    ))
+    return True
+
+
+def _save_catalog_server_config(name: str, server_cfg: dict) -> None:
+    """Persist one in-memory server block with a single config read/write."""
+    cfg = load_config()
+    servers = cfg.get("mcp_servers")
+    if not isinstance(servers, dict):
+        servers = {}
+    servers[name] = dict(server_cfg)
+    cfg["mcp_servers"] = servers
+    save_config(cfg)
+
+
 def _read_prior_tool_selection(name: str) -> Optional[List[str]]:
     """Return the user's prior `tools.include` for *name*, if any.
 
@@ -493,16 +558,24 @@ def _read_prior_tool_selection(name: str) -> Optional[List[str]]:
     return None
 
 
-def _probe_tools(name: str) -> Optional[List[tuple]]:
+def _probe_tools(
+    name: str, server_cfg: Optional[dict] = None
+) -> Optional[List[tuple]]:
     """Connect to a freshly-configured MCP and list its tools.
+
+    ``server_cfg`` is the in-memory server block built by
+    :func:`install_entry`; it may carry a temporary ``auth: oauth`` marker
+    that must never be written to config.yaml before probing. When omitted
+    (legacy/direct callers), the installed config is read as a fallback.
 
     Returns a list of ``(tool_name, description)`` tuples on success, or
     ``None`` on any failure (server unreachable, OAuth not yet completed,
     backing service offline, etc.). Failures are intentionally swallowed
     here — the fallback path in :func:`_apply_tool_selection` handles them.
     """
-    servers = installed_servers()
-    server_cfg = servers.get(name)
+    if server_cfg is None:
+        servers = installed_servers()
+        server_cfg = servers.get(name)
     if not server_cfg:
         return None
     try:
@@ -513,34 +586,42 @@ def _probe_tools(name: str) -> Optional[List[tuple]]:
         return list(tools) if tools is not None else []
     except Exception as exc:
         # Display the cause but never raise from the install path.
-        print(color(f"  Probe failed: {exc}", Colors.YELLOW))
+        try:
+            from intellect_cli.mcp_config import _redact_urls_in_text
+
+            message = _redact_urls_in_text(exc)
+        except Exception:
+            message = str(exc)
+        print(color(f"  Probe failed: {message}", Colors.YELLOW))
         return None
 
 
-def _write_tools_include(name: str, include: Optional[List[str]]) -> None:
-    """Persist or clear ``mcp_servers.<name>.tools.include``."""
-    cfg = load_config()
-    servers = cfg.setdefault("mcp_servers", {})
-    server_entry = servers.get(name) or {}
+def _set_tools_include(
+    server_cfg: dict, include: Optional[List[str]]
+) -> None:
+    """Set or clear ``tools.include`` on an in-memory server config block."""
     if include is None:
         # No filter — drop any existing tools block.
-        server_entry.pop("tools", None)
+        server_cfg.pop("tools", None)
     else:
-        tools_block = server_entry.get("tools") or {}
+        tools_block = server_cfg.get("tools") or {}
         if not isinstance(tools_block, dict):
             tools_block = {}
         tools_block["include"] = list(include)
         tools_block.pop("exclude", None)
-        server_entry["tools"] = tools_block
-    servers[name] = server_entry
-    cfg["mcp_servers"] = servers
-    save_config(cfg)
+        server_cfg["tools"] = tools_block
 
 
 def _apply_tool_selection(
-    entry: CatalogEntry, *, prior_selection: Optional[List[str]]
+    entry: CatalogEntry,
+    *,
+    prior_selection: Optional[List[str]],
+    server_cfg: dict,
 ) -> None:
     """Probe the server and let the user pick which tools to enable.
+
+    All results are written into *server_cfg* in memory; config.yaml is
+    persisted once by :func:`install_entry` after this returns (or raises).
 
     Probe-success path:
       - Curses checklist of all probed tools.
@@ -558,13 +639,13 @@ def _apply_tool_selection(
     """
     print()
     print(color(f"  Probing '{entry.name}' for available tools...", Colors.CYAN))
-    probed = _probe_tools(entry.name)
+    probed = _probe_tools(entry.name, server_cfg)
 
     # Probe failure path
     if probed is None:
         manifest_default = entry.tools.default_enabled
         if manifest_default:
-            _write_tools_include(entry.name, manifest_default)
+            _set_tools_include(server_cfg, manifest_default)
             print(color(
                 f"  Couldn\'t probe server. Applied manifest default "
                 f"({len(manifest_default)} tools). "
@@ -573,7 +654,7 @@ def _apply_tool_selection(
                 Colors.YELLOW,
             ))
         else:
-            _write_tools_include(entry.name, None)
+            _set_tools_include(server_cfg, None)
             print(color(
                 f"  Couldn\'t probe server; installed with no tool filter "
                 "(all tools enabled when reachable). "
@@ -585,7 +666,7 @@ def _apply_tool_selection(
 
     if not probed:
         # Probe succeeded but server reported zero tools. Nothing to filter.
-        _write_tools_include(entry.name, None)
+        _set_tools_include(server_cfg, None)
         print(color("  Server reported no tools.", Colors.YELLOW))
         return
 
@@ -607,12 +688,12 @@ def _apply_tool_selection(
     if not _sys.stdin.isatty():
         if prior_selection is not None:
             include = [n for n in prior_selection if n in tool_names]
-            _write_tools_include(entry.name, include)
+            _set_tools_include(server_cfg, include)
         elif entry.tools.default_enabled:
             include = [n for n in entry.tools.default_enabled if n in tool_names]
-            _write_tools_include(entry.name, include)
+            _set_tools_include(server_cfg, include)
         else:
-            _write_tools_include(entry.name, None)
+            _set_tools_include(server_cfg, None)
         return
 
     print(color(
@@ -636,7 +717,7 @@ def _apply_tool_selection(
     if not chosen_indices:
         # User unchecked everything; treat as "no tools" — write empty include
         # so the server is installed but contributes nothing until reconfigured.
-        _write_tools_include(entry.name, [])
+        _set_tools_include(server_cfg, [])
         print(color(
             f"  No tools selected. Run `intellect mcp configure {entry.name}` "
             "to change.",
@@ -650,7 +731,7 @@ def _apply_tool_selection(
         # version) will also be auto-enabled. To pin to the current set,
         # the user can re-run `intellect mcp configure <name>` and unselect a
         # tool to switch back to include-mode.
-        _write_tools_include(entry.name, None)
+        _set_tools_include(server_cfg, None)
         print(color(
             f"  ✓ All {len(probed)} tools enabled (no filter — new tools "
             "the server adds later will be auto-enabled).",
@@ -659,7 +740,7 @@ def _apply_tool_selection(
         return
 
     chosen_names = [tool_names[i] for i in sorted(chosen_indices)]
-    _write_tools_include(entry.name, chosen_names)
+    _set_tools_include(server_cfg, chosen_names)
     print(color(
         f"  ✓ {len(chosen_names)}/{len(probed)} tools enabled.",
         Colors.GREEN,
@@ -672,15 +753,19 @@ def install_entry(entry: CatalogEntry, *, enable: bool = True) -> None:
     Steps:
         1. If ``install.type == git``, clone + run bootstrap commands.
         2. If ``auth.type == api_key``, prompt for env vars, save to .env.
-        3. If ``auth.type == oauth`` (remote MCP / case 1), write the
-           ``auth: oauth`` marker (MCP client handles browser on first connect
-           in the non-pre-authenticated case).
-        4. Translate the manifest into an ``mcp_servers.<name>`` block and
-           save into config.yaml.
-        5. Probe the server, present a curses checklist for tool selection,
-           write ``tools.include`` (or no filter, depending on choice).
-           If probe fails, fall back to the manifest's
-           ``tools.default_enabled`` or all-on.
+        3. Translate the manifest into an in-memory ``mcp_servers.<name>``
+           block. For native OAuth entries the in-memory probe copy carries
+           ``auth: oauth``, but nothing is written to config.yaml yet.
+        4. Probe the server with that in-memory config, present a curses
+           checklist for tool selection, and build ``tools.include`` (or no
+           filter, depending on choice) in memory. If probe fails, fall back
+           to the manifest's ``tools.default_enabled`` or all-on.
+        5. Reconcile the OAuth marker against on-disk tokens, then write the
+           final, consistent config exactly once. ``auth: oauth`` is kept
+           only when a token bound to the configured URL exists (otherwise it
+           is stripped and the user is pointed at ``intellect mcp login``).
+           The final write also runs if tool selection raises, so an aborted
+           install never leaves a temporary marker or half-written entry.
         6. Print post_install notes.
     """
     print()
@@ -714,8 +799,9 @@ def install_entry(entry: CatalogEntry, *, enable: bool = True) -> None:
             ))
         else:
             print(color(
-                "  This MCP uses native OAuth 2.1; tokens will be acquired "
-                "on first connection (browser flow).",
+                "  This MCP uses native OAuth 2.1; authorization will run "
+                "during the probe. auth: oauth is saved only once a token is "
+                f"obtained — otherwise run `intellect mcp login {entry.name}`.",
                 Colors.DIM,
             ))
     # auth.type == "none": nothing to do.
@@ -725,25 +811,48 @@ def install_entry(entry: CatalogEntry, *, enable: bool = True) -> None:
     # whatever the user picked last time.
     prior_selection = _read_prior_tool_selection(entry.name)
 
-    # Build and write the mcp_servers entry (without tools filter yet;
-    # _apply_tool_selection() finalizes it below).
+    # Build the in-memory mcp_servers entry (without a tools filter yet;
+    # _apply_tool_selection() finalizes it below). It stays in memory until
+    # the probe + tool selection finish: writing a temporary auth: oauth marker
+    # to disk for the whole (up to ~300s) OAuth wait would expose a
+    # credential-less OAuth config to concurrent readers and survive a crash.
     server_cfg = _build_server_config(entry, install_dir)
     server_cfg["enabled"] = enable
 
-    cfg = load_config()
-    cfg.setdefault("mcp_servers", {})[entry.name] = server_cfg
-    save_config(cfg)
-
     # ── Probe + tool selection ──────────────────────────────────────────
-    _apply_tool_selection(entry, prior_selection=prior_selection)
+    # The in-memory server_cfg carries auth: oauth for native OAuth entries so
+    # the connection attempt actually starts the OAuth flow. The final config
+    # is written once in the finally block below (also on failure/exception):
+    # no matching token ⇒ strip the marker and point at `intellect mcp login`.
+    oauth_needs_login = False
+    try:
+        _apply_tool_selection(
+            entry, prior_selection=prior_selection, server_cfg=server_cfg
+        )
+    finally:
+        try:
+            oauth_needs_login = _reconcile_catalog_oauth_auth_in_memory(
+                entry, server_cfg
+            )
+        finally:
+            _save_catalog_server_config(entry.name, server_cfg)
 
     print()
-    print(color(
-        f"  ✓ Installed '{entry.name}' "
-        f"({'enabled' if enable else 'disabled'}). "
-        f"Start a new Intellect session to load its tools.",
-        Colors.GREEN,
-    ))
+    if oauth_needs_login:
+        print(color(
+            f"  ✓ Installed '{entry.name}' "
+            f"({'enabled' if enable else 'disabled'}). "
+            f"Run `intellect mcp login {entry.name}` to finish OAuth, then "
+            "start a new Intellect session to load its tools.",
+            Colors.GREEN,
+        ))
+    else:
+        print(color(
+            f"  ✓ Installed '{entry.name}' "
+            f"({'enabled' if enable else 'disabled'}). "
+            f"Start a new Intellect session to load its tools.",
+            Colors.GREEN,
+        ))
     if entry.post_install:
         print()
         for line in entry.post_install.strip().splitlines():
@@ -752,12 +861,22 @@ def install_entry(entry: CatalogEntry, *, enable: bool = True) -> None:
 
 
 def uninstall_entry(name: str, *, purge_install_dir: bool = True) -> bool:
-    """Remove a catalog-installed MCP from config and (optionally) wipe its
-    clone directory. Returns True if anything was removed."""
+    """Remove a catalog-installed MCP from config, its OAuth credentials, and
+    (optionally) wipe its clone directory. Returns True if anything was removed.
+
+    OAuth token/client/meta cleanup goes through ``MCPOAuthManager.remove``
+    (evicting any cached provider) in safe mode: files shared with another
+    configured server whose sanitized name collides, or bound to a different
+    URL, are preserved.
+    """
     cfg = load_config()
     servers = cfg.get("mcp_servers") or {}
     removed = False
-    if name in servers:
+    removed_url: Optional[str] = None
+    if isinstance(servers, dict) and name in servers:
+        entry = servers[name]
+        if isinstance(entry, dict) and isinstance(entry.get("url"), str):
+            removed_url = entry["url"]
         del servers[name]
         if not servers:
             cfg.pop("mcp_servers", None)
@@ -765,6 +884,28 @@ def uninstall_entry(name: str, *, purge_install_dir: bool = True) -> bool:
             cfg["mcp_servers"] = servers
         save_config(cfg)
         removed = True
+
+    # Clean up OAuth state for the removed server (safe mode).
+    try:
+        remaining_servers = load_config().get("mcp_servers") or {}
+        remaining = (
+            [str(other) for other in remaining_servers if other != name]
+            if isinstance(remaining_servers, dict)
+            else []
+        )
+        from tools.mcp_oauth_manager import get_manager
+
+        cleaned = get_manager().remove(
+            name, expected_url=removed_url, other_server_names=remaining
+        )
+        if cleaned:
+            removed = True
+    except Exception:
+        logger.debug(
+            "non-critical OAuth credential cleanup failed for '%s'",
+            name,
+            exc_info=True,
+        )
 
     if purge_install_dir:
         clone = _install_root() / name

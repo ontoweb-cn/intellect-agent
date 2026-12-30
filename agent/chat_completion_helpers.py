@@ -193,6 +193,27 @@ def _check_stale_giveup(agent, api_kwargs: dict | None = None) -> None:
         )
 
 
+def _check_pre_request_guards(
+    agent, api_kwargs: dict | None = None, *, streaming: bool = False
+) -> None:
+    """Run the guards that reject an attempt before any request is sent.
+
+    Raises ``RuntimeError`` when the cross-turn stale-streak breaker trips
+    and ``InterruptedError`` when an interrupt is already pending. The
+    conversation loop calls this *before* emitting an R-08 turn snapshot so
+    attempts rejected without any network I/O never emit a snapshot or
+    advance ``attempt_number``. The API helpers keep their own entry checks
+    as defense in depth.
+    """
+    _check_stale_giveup(agent, api_kwargs)
+    if getattr(agent, "_interrupt_requested", False):
+        raise InterruptedError(
+            "Agent interrupted before streaming API call"
+            if streaming
+            else "Agent interrupted before API call"
+        )
+
+
 def interruptible_api_call(agent, api_kwargs: dict):
     """
     Run the API call in a background thread so the main conversation loop
@@ -209,7 +230,7 @@ def interruptible_api_call(agent, api_kwargs: dict):
     """
     # Cross-turn breaker (G-03): after N consecutive stale kills, refuse to
     # burn another connection on a provably dark provider.
-    _check_stale_giveup(agent, api_kwargs)
+    _check_pre_request_guards(agent, api_kwargs)
     result = {"response": None, "error": None}
     request_client_holder = {"client": None, "owner_tid": None}
     request_client_lock = threading.Lock()
@@ -1717,9 +1738,7 @@ def interruptible_streaming_api_call(agent, api_kwargs: dict, *, on_first_delta=
     streaming is not supported.
     """
     # Cross-turn breaker (G-03) — same give-up contract as non-streaming.
-    _check_stale_giveup(agent, api_kwargs)
-    if agent._interrupt_requested:
-        raise InterruptedError("Agent interrupted before streaming API call")
+    _check_pre_request_guards(agent, api_kwargs, streaming=True)
 
     if agent.api_mode == "codex_responses":
         # Codex streams internally via _run_codex_stream. The main dispatch

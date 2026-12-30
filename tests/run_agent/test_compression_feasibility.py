@@ -119,6 +119,8 @@ def test_rejects_aux_below_minimum_context(mock_get_client, mock_ctx_len):
     assert "32,768" in err
     assert "64,000" in err
     assert "below the minimum" in err
+    # Hard rejections are not non-fatal feasibility errors.
+    assert agent._compression_feasibility_error is None
 
 
 @patch("agent.model_metadata.get_model_context_length", return_value=200_000)
@@ -333,6 +335,70 @@ def test_exception_does_not_crash(mock_get_client):
 
     # No user-facing message (error is debug-logged)
     assert len(messages) == 0
+    # The non-fatal failure is recorded for the compaction outcome contract.
+    assert agent._compression_feasibility_error is not None
+    assert "RuntimeError" in agent._compression_feasibility_error
+    assert "boom" in agent._compression_feasibility_error
+
+
+@patch("agent.auxiliary_client.get_text_auxiliary_client")
+def test_nonfatal_exception_recorded_redacted_and_bounded(mock_get_client):
+    """The recorded feasibility error masks secrets and is length-bounded."""
+    agent = _make_agent()
+    secret = "sk-abcdefghijklmnop12345"
+    mock_get_client.side_effect = RuntimeError(
+        f"probe failed with key {secret} " + ("z" * 2000)
+    )
+    agent._emit_status = lambda msg: None
+
+    agent._check_compression_model_feasibility()
+
+    error = agent._compression_feasibility_error
+    assert error is not None
+    assert "RuntimeError" in error
+    assert "probe failed" in error
+    assert secret not in error
+    assert "sk-abc...2345" in error
+    assert len(error) <= 500
+
+
+@patch("agent.model_metadata.get_model_context_length", return_value=200_000)
+@patch("agent.auxiliary_client.get_text_auxiliary_client")
+def test_successful_check_clears_previous_feasibility_error(
+    mock_get_client, mock_ctx_len
+):
+    """A later successful check clears the recorded non-fatal error."""
+    agent = _make_agent(main_context=200_000, threshold_percent=0.50)
+    agent._compression_feasibility_error = "RuntimeError: stale probe failure"
+    mock_client = MagicMock()
+    mock_client.base_url = "https://openrouter.ai/api/v1"
+    mock_client.api_key = "sk-aux"
+    mock_get_client.return_value = (mock_client, "google/gemini-2.5-flash")
+    agent._emit_status = lambda msg: None
+
+    agent._check_compression_model_feasibility()
+
+    assert agent._compression_feasibility_error is None
+
+
+@patch("agent.model_metadata.get_model_context_length", return_value=80_000)
+@patch("agent.auxiliary_client.get_text_auxiliary_client")
+def test_auto_correct_path_clears_previous_feasibility_error(
+    mock_get_client, mock_ctx_len
+):
+    """The warning/auto-lower path is still a successful check and clears."""
+    agent = _make_agent(main_context=200_000, threshold_percent=0.50)
+    agent._compression_feasibility_error = "RuntimeError: stale probe failure"
+    mock_client = MagicMock()
+    mock_client.base_url = "https://openrouter.ai/api/v1"
+    mock_client.api_key = "sk-aux"
+    mock_get_client.return_value = (mock_client, "google/gemini-3-flash-preview")
+    agent._emit_status = lambda msg: None
+
+    agent._check_compression_model_feasibility()
+
+    assert agent._compression_warning is not None
+    assert agent._compression_feasibility_error is None
 
 
 @patch("agent.model_metadata.get_model_context_length", return_value=100_000)
